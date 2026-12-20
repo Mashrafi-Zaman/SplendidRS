@@ -178,7 +178,7 @@ fn main() -> eframe::Result<()> {
     }
 
     if args.iter().any(|a| a == "--restore") {
-        if !should_auto_restore(&cfg) {
+        if !should_auto_restore(&cfg) || is_gui_instance_running() {
             return Ok(());
         }
         let displays = enumerate_displays();
@@ -193,7 +193,7 @@ fn main() -> eframe::Result<()> {
         // Wait 15 seconds (drivers may reset LUT right after logon/wake/unlock), then reapply.
         std::thread::sleep(std::time::Duration::from_secs(15));
         let cfg2 = load_config();
-        if !should_auto_restore(&cfg2) {
+        if !should_auto_restore(&cfg2) || is_gui_instance_running() {
             return Ok(());
         }
         let displays2 = enumerate_displays();
@@ -253,6 +253,36 @@ impl Drop for InstanceGuard {
     }
 }
 
+const GUI_INSTANCE_MUTEX_NAME: &str = "Local\\SplendidRS_GUI_SingleInstance_Mutex";
+
+fn is_gui_instance_running() -> bool {
+    use windows_sys::Win32::Foundation::HANDLE;
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn OpenMutexW(
+            dw_desired_access: u32,
+            b_inherit_handle: i32,
+            lp_name: *const u16,
+        ) -> HANDLE;
+    }
+
+    const SYNCHRONIZE: u32 = 0x0010_0000;
+    let name: Vec<u16> = GUI_INSTANCE_MUTEX_NAME
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .collect();
+    unsafe {
+        let handle = OpenMutexW(SYNCHRONIZE, 0, name.as_ptr());
+        if !handle.is_null() {
+            windows_sys::Win32::Foundation::CloseHandle(handle);
+            true
+        } else {
+            false
+        }
+    }
+}
+
 fn acquire_single_gui_instance() -> Option<InstanceGuard> {
     use windows_sys::Win32::Foundation::{GetLastError, ERROR_ALREADY_EXISTS, HANDLE};
 
@@ -265,7 +295,7 @@ fn acquire_single_gui_instance() -> Option<InstanceGuard> {
         ) -> HANDLE;
     }
 
-    let name: Vec<u16> = "Local\\SplendidRS_GUI_SingleInstance_Mutex"
+    let name: Vec<u16> = GUI_INSTANCE_MUTEX_NAME
         .encode_utf16()
         .chain(std::iter::once(0))
         .collect();
