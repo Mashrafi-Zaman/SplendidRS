@@ -132,7 +132,7 @@ extern "system" {
     fn SetDeviceGammaRamp(hdc: HDC, lp_ramp: *const u16) -> i32;
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DisplayTarget {
     pub device_name: String, // e.g. "\\\\.\\DISPLAY1"
     pub gpu_name: String,
@@ -219,6 +219,50 @@ impl DisplayBackend {
             mag_initialized: false,
             current_ramp: identity_ramp(),
             current_matrix: IDENTITY_MATRIX,
+        }
+    }
+
+    /// Captures and stores the original ramp of any newly connected display without
+    /// re-evaluating originals of displays that were already tracked.
+    pub fn capture_new_displays(&mut self, displays: &[DisplayTarget]) {
+        let mut dirty = false;
+        for target in displays {
+            if self
+                .original_ramps
+                .iter()
+                .any(|(name, _)| name.eq_ignore_ascii_case(&target.device_name))
+            {
+                continue;
+            }
+            if let Some(active) = get_gamma_ramp(&target.device_name) {
+                let entry = self.state.displays.get(&target.device_name);
+                let stored_orig = entry
+                    .and_then(|e| e.original.as_ref())
+                    .and_then(StoredRamp::to_ramp);
+                let stored_last = entry
+                    .and_then(|e| e.last_applied.as_ref())
+                    .and_then(StoredRamp::to_ramp);
+                let chosen = decide_original_ramp(
+                    &active,
+                    stored_orig.as_ref(),
+                    stored_last.as_ref(),
+                    None,
+                    RAMP_MATCH_TOLERANCE,
+                );
+                if stored_orig.as_ref() != Some(&chosen) {
+                    let e = self
+                        .state
+                        .displays
+                        .entry(target.device_name.clone())
+                        .or_default();
+                    e.original = Some(StoredRamp::from_ramp(&chosen));
+                    dirty = true;
+                }
+                self.original_ramps.push((target.device_name.clone(), chosen));
+            }
+        }
+        if dirty {
+            save_ramp_state(&self.state);
         }
     }
 

@@ -36,6 +36,7 @@ use crate::ui::{
 
 const TRANSITION_DURATION: Duration = Duration::from_millis(260);
 const REAPPLY_INTERVAL: Duration = Duration::from_secs(30);
+const DISPLAY_POLL_INTERVAL: Duration = Duration::from_secs(3);
 const SAVE_DEBOUNCE: Duration = Duration::from_millis(300);
 
 struct Transition {
@@ -77,6 +78,8 @@ pub struct SplendidApp {
     measured_summary: String,
     current_panel: crate::edid::PanelInfo,
     last_reapply: Instant,
+    last_display_poll: Instant,
+    prev_tool: ActiveTool,
     bypassed: bool,
     dwm_is_dark: Option<bool>,
     save_due_at: Option<Instant>,
@@ -169,9 +172,42 @@ impl SplendidApp {
             measured_summary,
             current_panel,
             last_reapply: Instant::now(),
+            last_display_poll: Instant::now(),
+            prev_tool: ActiveTool::DisplayModes,
             bypassed,
             dwm_is_dark: None,
             save_due_at: None,
+        }
+    }
+
+    fn refresh_displays(&mut self) {
+        self.last_display_poll = Instant::now();
+        let new_displays = enumerate_displays();
+        if new_displays == self.displays {
+            return;
+        }
+        let prev_effective_dev = self.device_name();
+        // Capture originals for newly connected displays before applying anything.
+        self.backend.capture_new_displays(&new_displays);
+        self.displays = new_displays;
+        // Re-detect EDID panels now that the connected display topology changed.
+        self.system = crate::edid::detect_system();
+        let new_effective_dev = self.device_name();
+        // Note: self.config.selected_display is intentionally preserved so when an
+        // unplugged display returns it is automatically selected again.
+        if !new_effective_dev.eq_ignore_ascii_case(&prev_effective_dev) {
+            self.reload_panel_for_current_display();
+            self.preview_dirty = true;
+            if !self.bypassed {
+                let params = self.active_params();
+                let ramp = compose_ramp(self.active_vcgt(), &build_gamma_ramp(&params));
+                let mat = build_color_matrix(&params, self.config.use_color_matrix);
+                self.status = self.backend.apply(&new_effective_dev, &ramp, &mat);
+                if self.status.gamma_ok {
+                    self.backend.record_last_applied(&new_effective_dev, &ramp);
+                }
+                self.last_reapply = Instant::now();
+            }
         }
     }
 
@@ -1483,6 +1519,18 @@ impl eframe::App for SplendidApp {
             } else {
                 ctx.request_repaint_after(due - now);
             }
+        }
+
+        // Poll for newly connected / unplugged displays every 3s, and when Settings is opened.
+        let entered_settings =
+            self.active_tool == ActiveTool::Settings && self.prev_tool != ActiveTool::Settings;
+        self.prev_tool = self.active_tool;
+        let poll_elapsed = self.last_display_poll.elapsed();
+        if entered_settings || poll_elapsed >= DISPLAY_POLL_INTERVAL {
+            self.refresh_displays();
+            ctx.request_repaint_after(DISPLAY_POLL_INTERVAL);
+        } else {
+            ctx.request_repaint_after(DISPLAY_POLL_INTERVAL - poll_elapsed);
         }
 
         // Guard against sleep/wake resets while open (skip when bypassed)
