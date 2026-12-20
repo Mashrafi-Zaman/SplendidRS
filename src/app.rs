@@ -34,6 +34,7 @@ use crate::ui::{
 };
 
 const TRANSITION_DURATION: Duration = Duration::from_millis(260);
+const REAPPLY_INTERVAL: Duration = Duration::from_secs(30);
 
 struct Transition {
     from_ramp: GammaRamp,
@@ -1373,18 +1374,20 @@ impl eframe::App for SplendidApp {
             }
         }
 
-        // Guard against sleep/wake resets while open (skip when user chose Reset to Linear Bypass)
-        if !self.bypassed
-            && self.transition.is_none()
-            && self.config.apply_on_startup
-            && self.last_reapply.elapsed() > Duration::from_secs(30)
-        {
-            self.last_reapply = Instant::now();
-            let params = self.active_params();
-            let ramp = compose_ramp(self.active_vcgt(), &build_gamma_ramp(&params));
-            let mat = build_color_matrix(&params, self.config.use_color_matrix);
-            let dev = self.device_name();
-            self.status = self.backend.apply(&dev, &ramp, &mat);
+        // Guard against sleep/wake resets while open (skip when bypassed)
+        if !self.bypassed && self.transition.is_none() {
+            let elapsed = self.last_reapply.elapsed();
+            if elapsed >= REAPPLY_INTERVAL {
+                self.last_reapply = Instant::now();
+                let params = self.active_params();
+                let ramp = compose_ramp(self.active_vcgt(), &build_gamma_ramp(&params));
+                let mat = build_color_matrix(&params, self.config.use_color_matrix);
+                let dev = self.device_name();
+                self.status = self.backend.apply(&dev, &ramp, &mat);
+                ctx.request_repaint_after(REAPPLY_INTERVAL);
+            } else {
+                ctx.request_repaint_after(REAPPLY_INTERVAL - elapsed);
+            }
         }
 
         self.draw_nav_rail(ctx, p);
