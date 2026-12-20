@@ -6,39 +6,28 @@ No system tray icon, no resident background process, and no startup app entry.
 
 ## Download & Install
 
-Grab the latest release from [GitHub Releases](https://github.com/Mashrafi-Zaman/SplendidRS/releases/latest):
+Grab **`setup.exe`** (4.29 MB, Windows 10/11 x64 installer) from [GitHub Releases](https://github.com/Mashrafi-Zaman/SplendidRS/releases/latest) and run it.
 
-| File | Description |
-| :--- | :--- |
-| **`setup.exe`** | Recommended Windows 10/11 (x64) installer (4.37 MB). Adds Start Menu / optional Desktop shortcuts and registers the `SplendidRS` scheduled task for automatic colour restore after sign-in, sleep/wake, and session unlock. |
-| **`SplendidRS.exe`** | Standalone portable executable (6.92 MB). Run directly with no installation required (automatic restore after sign-in, sleep/wake, and unlock requires `setup.exe`). |
-
-When running `setup.exe`, click **Yes** on the administrator (UAC) prompt to enable automatic restore. If you decline it, SplendidRS still installs and runs normally without the scheduled task.
+It adds Start Menu / optional Desktop shortcuts and registers the `SplendidRS` scheduled task for automatic colour restore after sign-in, sleep/wake, and session unlock. When prompted for administrator permission (UAC), click **Yes** to enable automatic restore. If you decline it, SplendidRS still installs and runs normally without the scheduled task.
 
 ## Features
 
 ### Display Modes & GameVisual Presets
-- **Normal** — Applies a real X-Rite i1Pro 2 measured `vcgt` calibration curve (`ThinkPad E590` default, nearest to the 7-unit average), the computed **7-Unit Average**, any of 6 other measured units, or your own custom `.icm` file.
+- **Normal** — Applies the default **My Tuning** curve (`gamma = 1.15`, `contrast = -0.10`, neutral white/gains), either of the two embedded X-Rite i1Pro 2 measured `vcgt` profiles (`ThinkPad E590` or `IdeaPad 5`), or your own custom `.icm` file.
 - **Eye Care** — 5-level blue-light filter (`5800K` down to `3950K` via Planckian CCT curve) with live blue-channel reduction readout.
 - **Vivid** — Adjustable intensity slider with optional Rec.709 saturation matrix (Magnification API) that preserves white and neutral greys.
 - **Manual** — Colour temperature (`3800K–9500K`), plus expandable Gamma, Contrast, Brightness (fades cleanly to zero at white to prevent highlight clipping), Saturation, and per-channel R/G/B gains.
 - **GameVisual Extra (GL553VD)** — `Scenery`, `Racing`, `Cinema`, `RTS / RPG`, and `FPS` presets. `Scenery`, `Racing`, and `RTS / RPG` preserve true black (`0 -> 0`); `FPS` includes a subtle shadow lift (`0.045`) without clipping highlights before `255`.
 
-### Embedded Measured `B156HAN02.1` Profiles
-Includes 7 X-Rite i1Pro 2 measured `.icm` profiles from Notebookcheck (`assets\profiles\`) plus a computed **7-Unit Average**:
+### Built-in Profiles (`B156HAN02.1`)
 
-| Profile | File | Measured Summary |
+| Profile | Source | Summary |
 | :--- | :--- | :--- |
-| ThinkPad E590 *(Default)* | `e590_b156han02_1.icm` | `6736K/γ2.41 -> 6433K/γ2.24 · dE 1.0 · 256 nits · XYZ dist 0.0134` |
-| ThinkPad E15 Gen 2 | `e15_gen2_b156han02_1.icm` | `7277K/γ2.48 -> 6498K/γ2.24 · dE 0.9 · 219 nits · XYZ dist 0.0295` |
-| IdeaPad 5 15IIL05 | `ideapad5_b156han02_1.icm` | `6262K/γ2.74 -> 6545K/γ2.44 · dE 0.74 · 307 nits · XYZ dist 0.0314` |
-| MSI GF63 Thin 9SC (`AUO21ED`) | `gf63_9sc_b156han02_1.icm` | `6158K/γ2.53 -> 6517K/γ2.39 · dE 0.78 · 252 nits · XYZ dist 0.0336` |
-| ThinkPad L15 | `l15_b156han02_1.icm` | `6838K/γ2.32 -> 6465K/γ2.23 · dE 0.9 · 208 nits · XYZ dist 0.0401` |
-| MSI GF63 8RC (`AUO21ED`) | `gf63_8rc_b156han02_1.icm` | `7192K/γ2.43 -> 6432K/γ2.20 · dE 0.9 · 238 nits · XYZ dist 0.0438` |
-| ThinkPad T15 Gen 2 | `t15_gen2_b156han02_1.icm` | `6732K/γ2.26 -> 6574K/γ2.21 · dE 0.8 · 296 nits · XYZ dist 0.0623` |
-| 7-Unit Average | *(computed)* | Mean of all 7 units to reduce single-panel warm/cool bias |
+| **My Tuning (Default)** | Built-in curve | `Gamma 1.15, contrast -0.10, no measured profile` |
+| ThinkPad E590 (measured) | `e590_b156han02_1.icm` | `6736K/γ2.41 -> 6433K/γ2.24 · dE 1.0 · 256 nits · XYZ dist 0.0134` |
+| IdeaPad 5 (measured) | `ideapad5_b156han02_1.icm` | `6262K/γ2.74 -> 6545K/γ2.44 · dE 0.74 · 307 nits · XYZ dist 0.0314` |
 
-Also includes the exported panel-key ICM file `GL553VD_8086_AF0676A8.icm`.
+Older config files (`config_version = 0`) migrate once to **My Tuning (Default)** (keeping theme, Eye Care, Vivid, and restore preferences); removed or unknown profile IDs fall back to **My Tuning (Default)**. Also includes the exported panel-key ICM file `GL553VD_8086_AF0676A8.icm`.
 
 ### Live A/B Preview
 - Draggable split-screen comparison right inside the **Display Modes** view.
