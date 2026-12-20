@@ -18,7 +18,11 @@ impl Default for ThemeMode {
 }
 
 fn default_builtin_profile() -> String {
-    "e590".to_string()
+    "my_tuning".to_string()
+}
+
+fn default_config_version_zero() -> u32 {
+    0
 }
 
 fn default_true() -> bool {
@@ -28,6 +32,9 @@ fn default_true() -> bool {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AppConfig {
+    /// Schema version (missing in older files reads as 0; new configs are 1).
+    #[serde(default = "default_config_version_zero")]
+    pub config_version: u32,
     pub theme_mode: ThemeMode,
     pub mode: SplendidMode,
     /// 0..=4 (displayed as Level 1..=5)
@@ -57,6 +64,7 @@ pub struct AppConfig {
 impl Default for AppConfig {
     fn default() -> Self {
         Self {
+            config_version: 1,
             theme_mode: ThemeMode::System,
             mode: SplendidMode::Normal,
             eye_care_level: 2,
@@ -97,25 +105,39 @@ fn config_bad_path(path: &std::path::Path) -> PathBuf {
     path.with_file_name("config.bad.json")
 }
 
-/// Strictly parses a config JSON string, migrating legacy `Srgb` mode to `Normal`.
-pub fn parse_config_strict(text: &str) -> Result<AppConfig, serde_json::Error> {
+/// Strictly parses a config JSON string, migrating legacy `Srgb` mode to `Normal`
+/// and running the one-time v0 -> v1 migration. Returns `(config, migrated)`.
+pub fn parse_config_strict_with_status(text: &str) -> Result<(AppConfig, bool), serde_json::Error> {
     let mut cfg: AppConfig = serde_json::from_str(text)?;
+    let mut migrated = false;
     if cfg.mode == SplendidMode::Srgb {
         cfg.mode = SplendidMode::Normal;
     }
-    Ok(cfg)
+    if cfg.config_version == 0 {
+        cfg.mode = SplendidMode::Normal;
+        cfg.builtin_profile_id = default_builtin_profile();
+        cfg.normal_calibrated = true;
+        cfg.custom_icm_path = None;
+        cfg.custom_icm_hwid = None;
+        cfg.manual = ColorParams::default();
+        cfg.config_version = 1;
+        migrated = true;
+    }
+    Ok((cfg, migrated))
 }
 
 #[cfg(test)]
 pub fn parse_config(text: &str) -> AppConfig {
-    parse_config_strict(text).unwrap_or_default()
+    parse_config_strict_with_status(text)
+        .map(|(c, _)| c)
+        .unwrap_or_default()
 }
 
-pub fn load_config_from(path: &std::path::Path) -> AppConfig {
+pub fn load_config_from_with_status(path: &std::path::Path) -> (AppConfig, bool) {
     let backup = config_backup_path(path);
     match std::fs::read_to_string(path) {
-        Ok(text) => match parse_config_strict(&text) {
-            Ok(cfg) => return cfg,
+        Ok(text) => match parse_config_strict_with_status(&text) {
+            Ok(res) => return res,
             Err(_) => {
                 // Preserve damaged file for inspection before falling back to backup.
                 let bad = config_bad_path(path);
@@ -125,11 +147,11 @@ pub fn load_config_from(path: &std::path::Path) -> AppConfig {
         },
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
             if let Ok(btext) = std::fs::read_to_string(&backup) {
-                if let Ok(cfg) = parse_config_strict(&btext) {
-                    return cfg;
+                if let Ok(res) = parse_config_strict_with_status(&btext) {
+                    return res;
                 }
             }
-            return AppConfig::default();
+            return (AppConfig::default(), false);
         }
         Err(_) => {
             let bad = config_bad_path(path);
@@ -139,18 +161,27 @@ pub fn load_config_from(path: &std::path::Path) -> AppConfig {
     }
 
     if let Ok(btext) = std::fs::read_to_string(&backup) {
-        if let Ok(cfg) = parse_config_strict(&btext) {
-            return cfg;
+        if let Ok(res) = parse_config_strict_with_status(&btext) {
+            return res;
         }
     }
-    AppConfig::default()
+    (AppConfig::default(), false)
+}
+
+#[cfg(test)]
+pub fn load_config_from(path: &std::path::Path) -> AppConfig {
+    load_config_from_with_status(path).0
+}
+
+pub fn load_config_with_status() -> (AppConfig, bool) {
+    let Some(path) = config_path() else {
+        return (AppConfig::default(), false);
+    };
+    load_config_from_with_status(&path)
 }
 
 pub fn load_config() -> AppConfig {
-    let Some(path) = config_path() else {
-        return AppConfig::default();
-    };
-    load_config_from(&path)
+    load_config_with_status().0
 }
 
 /// Atomically writes `data` to `path` via a sibling temp file and replace.
@@ -278,11 +309,12 @@ mod tests {
     #[test]
     fn saved_srgb_mode_migrates_to_normal_and_preserves_other_settings() {
         let old_json = r#"{
+            "config_version": 1,
             "theme_mode": "Light",
             "mode": "Srgb",
             "eye_care_level": 4,
             "vivid_intensity": 0.42,
-            "builtin_profile_id": "gf63_9sc",
+            "builtin_profile_id": "e590",
             "smooth_transitions": false
         }"#;
         let cfg = parse_config(old_json);
@@ -290,10 +322,100 @@ mod tests {
         assert_eq!(cfg.theme_mode, ThemeMode::Light);
         assert_eq!(cfg.eye_care_level, 4);
         assert!((cfg.vivid_intensity - 0.42).abs() < 1e-5);
-        assert_eq!(cfg.builtin_profile_id, "gf63_9sc");
+        assert_eq!(cfg.builtin_profile_id, "e590");
         assert!(!cfg.smooth_transitions);
         assert!(cfg.correction_enabled);
         assert!(cfg.auto_restore);
+    }
+
+    #[test]
+    fn old_config_v0_migrates_once_and_v1_is_left_unchanged() {
+        let v0_json = r#"{
+            "theme_mode": "Light",
+            "mode": "Vivid",
+            "eye_care_level": 4,
+            "vivid_intensity": 0.42,
+            "normal_calibrated": false,
+            "restore_on_exit": true,
+            "auto_restore": false,
+            "correction_enabled": false,
+            "builtin_profile_id": "e590",
+            "custom_icm_path": "C:\\profiles\\old.icm",
+            "custom_icm_hwid": "AUO76A8",
+            "manual": {
+                "cct_kelvin": 5800.0,
+                "gamma": 1.22,
+                "contrast": -0.15,
+                "brightness": 0.05,
+                "rgb_gain": [0.95, 1.0, 0.9],
+                "saturation": 1.2,
+                "black_anchor": 0.02
+            }
+        }"#;
+        let (cfg, migrated) = parse_config_strict_with_status(v0_json).expect("v0 must parse");
+        assert!(migrated);
+        assert_eq!(cfg.config_version, 1);
+        assert_eq!(cfg.mode, SplendidMode::Normal);
+        assert_eq!(cfg.builtin_profile_id, "my_tuning");
+        assert!(cfg.normal_calibrated);
+        assert!(cfg.custom_icm_path.is_none());
+        assert!(cfg.custom_icm_hwid.is_none());
+        assert!((cfg.manual.cct_kelvin - 6500.0).abs() < 1e-4);
+        assert!((cfg.manual.gamma - 1.0).abs() < 1e-4);
+        assert!((cfg.manual.contrast - 0.0).abs() < 1e-4);
+        assert!((cfg.manual.brightness - 0.0).abs() < 1e-4);
+        assert_eq!(cfg.manual.rgb_gain, [1.0, 1.0, 1.0]);
+        assert!((cfg.manual.saturation - 1.0).abs() < 1e-4);
+        assert!((cfg.manual.black_anchor - 0.0).abs() < 1e-4);
+        // Preserved settings
+        assert_eq!(cfg.theme_mode, ThemeMode::Light);
+        assert_eq!(cfg.eye_care_level, 4);
+        assert!((cfg.vivid_intensity - 0.42).abs() < 1e-5);
+        assert!(cfg.restore_on_exit);
+        assert!(!cfg.auto_restore);
+        assert!(!cfg.correction_enabled);
+
+        // Version 1 config must not be changed again, even if user picks e590 or Vivid.
+        let v1_json = r#"{
+            "config_version": 1,
+            "mode": "Vivid",
+            "builtin_profile_id": "e590",
+            "normal_calibrated": false,
+            "custom_icm_path": "C:\\profiles\\keep.icm",
+            "custom_icm_hwid": "AUO76A8",
+            "manual": {
+                "cct_kelvin": 6000.0,
+                "gamma": 1.12,
+                "contrast": 0.05,
+                "brightness": 0.0,
+                "rgb_gain": [1.0, 1.0, 1.0],
+                "saturation": 1.1,
+                "black_anchor": 0.0
+            }
+        }"#;
+        let (cfg1, migrated1) = parse_config_strict_with_status(v1_json).expect("v1 must parse");
+        assert!(!migrated1);
+        assert_eq!(cfg1.config_version, 1);
+        assert_eq!(cfg1.mode, SplendidMode::Vivid);
+        assert_eq!(cfg1.builtin_profile_id, "e590");
+        assert!(!cfg1.normal_calibrated);
+        assert_eq!(cfg1.custom_icm_path.as_deref(), Some("C:\\profiles\\keep.icm"));
+        assert!((cfg1.manual.gamma - 1.12).abs() < 1e-4);
+
+        // Also verify backup migration path via load_config_from_with_status.
+        let dir = std::env::temp_dir().join(format!("splendidrs_mig_test_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let cfg_path = dir.join("config.json");
+        let backup_path = dir.join("config.backup.json");
+        std::fs::write(&cfg_path, "{broken").unwrap();
+        std::fs::write(&backup_path, v0_json).unwrap();
+        let (rec, rec_mig) = load_config_from_with_status(&cfg_path);
+        assert!(rec_mig);
+        assert_eq!(rec.config_version, 1);
+        assert_eq!(rec.builtin_profile_id, "my_tuning");
+        assert_eq!(rec.theme_mode, ThemeMode::Light);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -341,12 +463,12 @@ mod tests {
         // 1. Valid config loads and save updates backup
         let mut orig = AppConfig::default();
         orig.eye_care_level = 4;
-        orig.builtin_profile_id = "gf63_9sc".to_string();
+        orig.builtin_profile_id = "e590".to_string();
         save_config_to(&cfg_path, &orig);
         assert!(backup_path.exists());
         let loaded = load_config_from(&cfg_path);
         assert_eq!(loaded.eye_care_level, 4);
-        assert_eq!(loaded.builtin_profile_id, "gf63_9sc");
+        assert_eq!(loaded.builtin_profile_id, "e590");
 
         // 2. Damaged config.json with good backup -> renames to config.bad.json & loads backup
         std::fs::write(&cfg_path, "{ not valid json !!!").unwrap();
@@ -354,7 +476,7 @@ mod tests {
         assert!(bad_path.exists(), "damaged config should be renamed to config.bad.json");
         assert!(!cfg_path.exists());
         assert_eq!(recovered.eye_care_level, 4);
-        assert_eq!(recovered.builtin_profile_id, "gf63_9sc");
+        assert_eq!(recovered.builtin_profile_id, "e590");
 
         // 3. Both damaged -> returns defaults and renames damaged config.json
         std::fs::write(&cfg_path, "{{{broken").unwrap();
@@ -362,7 +484,7 @@ mod tests {
         let def = load_config_from(&cfg_path);
         assert!(bad_path.exists());
         assert_eq!(def.eye_care_level, AppConfig::default().eye_care_level);
-        assert_eq!(def.builtin_profile_id, "e590");
+        assert_eq!(def.builtin_profile_id, "my_tuning");
 
         let _ = std::fs::remove_dir_all(&dir);
     }

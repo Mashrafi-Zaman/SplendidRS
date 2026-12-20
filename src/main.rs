@@ -15,7 +15,10 @@ use eframe::egui;
 
 use crate::app::SplendidApp;
 use crate::color::{build_color_matrix, build_gamma_ramp, compose_ramp, effective_params, SplendidMode};
-use crate::config::{custom_icm_applies_to, load_config, should_auto_restore, AppConfig};
+use crate::config::{
+    custom_icm_applies_to, load_config, load_config_with_status, save_config, should_auto_restore,
+    AppConfig,
+};
 use crate::display::{enumerate_displays, select_display_name, DisplayBackend};
 use crate::edid::{detect_system, PanelInfo, SystemInfo};
 use crate::icc::{build_icc_profile, load_builtin_vcgt, parse_icc_vcgt, save_icc_profile};
@@ -69,7 +72,7 @@ fn compute_ramp_for_display(
 fn main() -> eframe::Result<()> {
     let args: Vec<String> = std::env::args().collect();
     let system = detect_system();
-    let cfg = load_config();
+    let (cfg, cfg_migrated) = load_config_with_status();
 
     if args.iter().any(|a| a == "--version") {
         println!("SplendidRS {}", env!("CARGO_PKG_VERSION"));
@@ -217,6 +220,10 @@ fn main() -> eframe::Result<()> {
             return Ok(());
         }
     };
+
+    if cfg_migrated {
+        save_config(&cfg);
+    }
 
     let icon_rgba = build_app_icon_rgba(32);
 
