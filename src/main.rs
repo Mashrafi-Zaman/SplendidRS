@@ -96,7 +96,7 @@ fn main() -> eframe::Result<()> {
     }
 
     if args.iter().any(|a| a == "--reset") {
-        let mut backend = DisplayBackend::new();
+        let mut backend = DisplayBackend::new(None, None);
         let displays = enumerate_displays();
         if let Some(d) = displays.first() {
             let st = backend.reset_to_linear(&d.device_name);
@@ -106,7 +106,6 @@ fn main() -> eframe::Result<()> {
     }
 
     if args.iter().any(|a| a == "--apply") {
-        let mut backend = DisplayBackend::new();
         let displays = enumerate_displays();
         let p = system.primary_panel();
         let base_vcgt = if cfg.normal_calibrated {
@@ -137,8 +136,13 @@ fn main() -> eframe::Result<()> {
         let ramp = compose_ramp(base_vcgt.as_ref(), &build_gamma_ramp(&params));
         // Skip Magnification API matrix in one-shot --apply since Windows clears it on process exit.
         let mat = build_color_matrix(&params, false);
+        let target_dev = displays.first().map(|d| d.device_name.as_str());
+        let mut backend = DisplayBackend::new(target_dev, Some(&ramp));
         if let Some(d) = displays.first() {
             let st = backend.apply(&d.device_name, &ramp, &mat);
+            if st.gamma_ok {
+                backend.record_last_applied(&d.device_name, &ramp);
+            }
             println!("{}", st.gamma_msg);
         }
         return Ok(());

@@ -1,7 +1,10 @@
+use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::os::windows::ffi::OsStringExt;
+use std::path::PathBuf;
 use std::ptr;
 
+use serde::{Deserialize, Serialize};
 use windows_sys::Win32::Graphics::Gdi::{
     CreateDCW, DeleteDC, EnumDisplayDevicesW, DISPLAY_DEVICEW,
     DISPLAY_DEVICE_ATTACHED_TO_DESKTOP, DISPLAY_DEVICE_PRIMARY_DEVICE, HDC,
@@ -13,6 +16,118 @@ use windows_sys::Win32::System::Registry::{
 };
 
 use crate::color::{identity_ramp, is_identity_matrix, ColorMatrix, GammaRamp, IDENTITY_MATRIX};
+use crate::config::config_path;
+
+/// Max per-entry difference tolerated when matching a driver-read ramp against a saved ramp.
+/// Covers 8-bit GPU LUT quantization rounding (65535 / 255 = 257).
+pub const RAMP_MATCH_TOLERANCE: u16 = 257;
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+struct StoredRamp {
+    r: Vec<u16>,
+    g: Vec<u16>,
+    b: Vec<u16>,
+}
+
+impl StoredRamp {
+    fn from_ramp(ramp: &GammaRamp) -> Self {
+        Self {
+            r: ramp[0].to_vec(),
+            g: ramp[1].to_vec(),
+            b: ramp[2].to_vec(),
+        }
+    }
+
+    fn to_ramp(&self) -> Option<GammaRamp> {
+        if self.r.len() != 256 || self.g.len() != 256 || self.b.len() != 256 {
+            return None;
+        }
+        let mut out = [[0u16; 256]; 3];
+        out[0].copy_from_slice(&self.r);
+        out[1].copy_from_slice(&self.g);
+        out[2].copy_from_slice(&self.b);
+        Some(out)
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+struct DisplayRampEntry {
+    original: Option<StoredRamp>,
+    last_applied: Option<StoredRamp>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+struct RampStateFile {
+    #[serde(default)]
+    displays: BTreeMap<String, DisplayRampEntry>,
+}
+
+fn ramp_state_path() -> Option<PathBuf> {
+    config_path().map(|p| p.with_file_name("ramp_state.json"))
+}
+
+fn load_ramp_state() -> RampStateFile {
+    let Some(path) = ramp_state_path() else {
+        return RampStateFile::default();
+    };
+    let Ok(text) = std::fs::read_to_string(&path) else {
+        return RampStateFile::default();
+    };
+    serde_json::from_str(&text).unwrap_or_default()
+}
+
+fn save_ramp_state(state: &RampStateFile) {
+    let Some(path) = ramp_state_path() else {
+        return;
+    };
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    if let Ok(json) = serde_json::to_string_pretty(state) {
+        let _ = std::fs::write(path, json);
+    }
+}
+
+/// Returns true when every entry across R/G/B matches within `tolerance`.
+pub fn ramps_match(a: &GammaRamp, b: &GammaRamp, tolerance: u16) -> bool {
+    for ch in 0..3 {
+        for i in 0..256 {
+            if a[ch][i].abs_diff(b[ch][i]) > tolerance {
+                return false;
+            }
+        }
+    }
+    true
+}
+
+/// Pure decision function for choosing the true original ramp for a display at launch.
+///
+/// - If `stored_last_applied` exists and matches `active`, keep `stored_original` (or linear if missing).
+/// - If no history exists (`stored_last_applied` is `None`), compare `active` with `expected_current`;
+///   if they match (first run after upgrading while SplendidRS's curve was already active), use linear.
+/// - Otherwise, treat `active` as the new true original ramp.
+pub fn decide_original_ramp(
+    active: &GammaRamp,
+    stored_original: Option<&GammaRamp>,
+    stored_last_applied: Option<&GammaRamp>,
+    expected_current: Option<&GammaRamp>,
+    tolerance: u16,
+) -> GammaRamp {
+    if let Some(last) = stored_last_applied {
+        if ramps_match(active, last, tolerance) {
+            return stored_original.copied().unwrap_or_else(identity_ramp);
+        }
+        return *active;
+    }
+
+    // First run with no persisted history for this display
+    if let Some(expected) = expected_current {
+        if ramps_match(active, expected, tolerance) {
+            return identity_ramp();
+        }
+    }
+    *active
+}
 
 #[link(name = "gdi32")]
 extern "system" {
@@ -48,6 +163,7 @@ struct MagApi {
 
 pub struct DisplayBackend {
     original_ramps: Vec<(String, GammaRamp)>,
+    state: RampStateFile,
     mag_api: Option<MagApi>,
     mag_initialized: bool,
     current_ramp: GammaRamp,
@@ -55,20 +171,71 @@ pub struct DisplayBackend {
 }
 
 impl DisplayBackend {
-    pub fn new() -> Self {
+    pub fn new(expected_device: Option<&str>, expected_ramp: Option<&GammaRamp>) -> Self {
+        let mut state = load_ramp_state();
         let mut original_ramps = Vec::new();
+        let mut state_dirty = false;
+
         for target in enumerate_displays() {
-            if let Some(ramp) = get_gamma_ramp(&target.device_name) {
-                original_ramps.push((target.device_name, ramp));
+            if let Some(active) = get_gamma_ramp(&target.device_name) {
+                let entry = state.displays.get(&target.device_name);
+                let stored_orig = entry.and_then(|e| e.original.as_ref()).and_then(StoredRamp::to_ramp);
+                let stored_last = entry.and_then(|e| e.last_applied.as_ref()).and_then(StoredRamp::to_ramp);
+                let exp = if expected_device.is_none() || expected_device == Some(target.device_name.as_str()) {
+                    expected_ramp
+                } else {
+                    None
+                };
+                let chosen = decide_original_ramp(
+                    &active,
+                    stored_orig.as_ref(),
+                    stored_last.as_ref(),
+                    exp,
+                    RAMP_MATCH_TOLERANCE,
+                );
+                if stored_orig.as_ref() != Some(&chosen) {
+                    let e = state.displays.entry(target.device_name.clone()).or_default();
+                    e.original = Some(StoredRamp::from_ramp(&chosen));
+                    state_dirty = true;
+                }
+                original_ramps.push((target.device_name, chosen));
+            } else if let Some(stored_orig) = state
+                .displays
+                .get(&target.device_name)
+                .and_then(|e| e.original.as_ref())
+                .and_then(StoredRamp::to_ramp)
+            {
+                original_ramps.push((target.device_name, stored_orig));
             }
         }
+        if state_dirty {
+            save_ramp_state(&state);
+        }
+
         let mag_api = load_mag_api();
         Self {
             original_ramps,
+            state,
             mag_api,
             mag_initialized: false,
             current_ramp: identity_ramp(),
             current_matrix: IDENTITY_MATRIX,
+        }
+    }
+
+    /// Persist the last ramp SplendidRS settled on for a display (call when a change settles,
+    /// not on every intermediate animation frame).
+    pub fn record_last_applied(&mut self, device_name: &str, ramp: &GammaRamp) {
+        let entry = self.state.displays.entry(device_name.to_string()).or_default();
+        entry.last_applied = Some(StoredRamp::from_ramp(ramp));
+        save_ramp_state(&self.state);
+    }
+
+    pub fn clear_last_applied(&mut self, device_name: &str) {
+        if let Some(entry) = self.state.displays.get_mut(device_name) {
+            if entry.last_applied.take().is_some() {
+                save_ramp_state(&self.state);
+            }
         }
     }
 
@@ -156,7 +323,11 @@ impl DisplayBackend {
         let saved = self.original_ramps.clone();
         for (name, ramp) in saved {
             let _ = set_gamma_ramp(&name, &ramp);
+            if let Some(entry) = self.state.displays.get_mut(&name) {
+                entry.last_applied = None;
+            }
         }
+        save_ramp_state(&self.state);
         if self.mag_initialized {
             if let Some(api) = &self.mag_api {
                 let _ = (api.set_color)(IDENTITY_MATRIX.as_ptr());
@@ -170,7 +341,11 @@ impl DisplayBackend {
 
     pub fn reset_to_linear(&mut self, device_name: &str) -> ApplyStatus {
         let linear = identity_ramp();
-        self.apply(device_name, &linear, &IDENTITY_MATRIX)
+        let st = self.apply(device_name, &linear, &IDENTITY_MATRIX);
+        if st.gamma_ok {
+            self.clear_last_applied(device_name);
+        }
+        st
     }
 }
 
@@ -378,6 +553,118 @@ pub fn system_prefers_dark_mode() -> bool {
         } else {
             true
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn scaled_ramp(b_scale: f32) -> GammaRamp {
+        let mut r = identity_ramp();
+        for i in 0..256 {
+            r[2][i] = (r[2][i] as f32 * b_scale).round() as u16;
+        }
+        r
+    }
+
+    #[test]
+    fn ramps_match_respects_tolerance() {
+        let a = identity_ramp();
+        let mut b = a;
+        b[1][128] = b[1][128].saturating_add(200);
+        assert!(ramps_match(&a, &b, RAMP_MATCH_TOLERANCE));
+        b[1][128] = b[1][128].saturating_add(400);
+        assert!(!ramps_match(&a, &b, RAMP_MATCH_TOLERANCE));
+    }
+
+    #[test]
+    fn decide_original_keeps_stored_when_active_matches_last_applied() {
+        let orig = scaled_ramp(0.98);
+        let applied = scaled_ramp(0.85);
+        let mut rounded = applied;
+        rounded[2][255] = rounded[2][255].saturating_add(128);
+        let chosen = decide_original_ramp(
+            &rounded,
+            Some(&orig),
+            Some(&applied),
+            None,
+            RAMP_MATCH_TOLERANCE,
+        );
+        assert_eq!(chosen, orig);
+    }
+
+    #[test]
+    fn decide_original_uses_linear_if_active_is_ours_but_no_original_stored() {
+        let applied = scaled_ramp(0.82);
+        let chosen = decide_original_ramp(
+            &applied,
+            None,
+            Some(&applied),
+            None,
+            RAMP_MATCH_TOLERANCE,
+        );
+        assert_eq!(chosen, identity_ramp());
+    }
+
+    #[test]
+    fn decide_original_captures_new_external_ramp() {
+        let old_orig = identity_ramp();
+        let last_applied = scaled_ramp(0.85);
+        let external = scaled_ramp(0.70);
+        let chosen = decide_original_ramp(
+            &external,
+            Some(&old_orig),
+            Some(&last_applied),
+            None,
+            RAMP_MATCH_TOLERANCE,
+        );
+        assert_eq!(chosen, external);
+    }
+
+    #[test]
+    fn decide_original_first_run_detects_matching_config_ramp_and_uses_linear() {
+        let expected = scaled_ramp(0.948);
+        let chosen = decide_original_ramp(
+            &expected,
+            None,
+            None,
+            Some(&expected),
+            RAMP_MATCH_TOLERANCE,
+        );
+        assert_eq!(chosen, identity_ramp());
+    }
+
+    #[test]
+    fn decide_original_first_run_preserves_unmatched_active_ramp() {
+        let expected = scaled_ramp(0.948);
+        let other = scaled_ramp(0.75);
+        let chosen = decide_original_ramp(
+            &other,
+            None,
+            None,
+            Some(&expected),
+            RAMP_MATCH_TOLERANCE,
+        );
+        assert_eq!(chosen, other);
+    }
+
+    #[test]
+    fn stored_ramp_json_roundtrips() {
+        let orig = scaled_ramp(0.948);
+        let mut file = RampStateFile::default();
+        file.displays.insert(
+            "\\\\.\\DISPLAY1".to_string(),
+            DisplayRampEntry {
+                original: Some(StoredRamp::from_ramp(&identity_ramp())),
+                last_applied: Some(StoredRamp::from_ramp(&orig)),
+            },
+        );
+        let json = serde_json::to_string(&file).unwrap();
+        let parsed: RampStateFile = serde_json::from_str(&json).unwrap();
+        let entry = parsed.displays.get("\\\\.\\DISPLAY1").unwrap();
+        assert_eq!(entry.original.as_ref().unwrap().to_ramp().unwrap(), identity_ramp());
+        assert_eq!(entry.last_applied.as_ref().unwrap().to_ramp().unwrap(), orig);
     }
 }
 

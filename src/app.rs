@@ -91,7 +91,6 @@ impl SplendidApp {
                 .load_texture("splendid_logo", logo_img, TextureOptions::LINEAR);
 
         let displays = enumerate_displays();
-        let mut backend = DisplayBackend::new();
         let device = selected_device_name(&config, &displays);
 
         let panel = system.primary_panel();
@@ -113,8 +112,13 @@ impl SplendidApp {
         };
         let init_ramp = compose_ramp(base, &build_gamma_ramp(&params));
         let init_matrix = build_color_matrix(&params, config.use_color_matrix);
+        let mut backend = DisplayBackend::new(Some(&device), Some(&init_ramp));
         let status = if config.apply_on_startup {
-            backend.apply(&device, &init_ramp, &init_matrix)
+            let st = backend.apply(&device, &init_ramp, &init_matrix);
+            if st.gamma_ok {
+                backend.record_last_applied(&device, &init_ramp);
+            }
+            st
         } else {
             ApplyStatus {
                 gamma_ok: true,
@@ -201,6 +205,9 @@ impl SplendidApp {
             self.transition = None;
             let dev = self.device_name();
             self.status = self.backend.apply(&dev, &target_ramp, &target_matrix);
+            if self.status.gamma_ok {
+                self.backend.record_last_applied(&dev, &target_ramp);
+            }
             self.last_reapply = Instant::now();
         }
     }
@@ -217,6 +224,9 @@ impl SplendidApp {
         let dev = self.device_name();
         self.status = self.backend.apply(&dev, &ramp, &mat);
         if raw_t >= 1.0 {
+            if self.status.gamma_ok {
+                self.backend.record_last_applied(&dev, &tr.to_ramp);
+            }
             self.transition = None;
             self.last_reapply = Instant::now();
         } else {
