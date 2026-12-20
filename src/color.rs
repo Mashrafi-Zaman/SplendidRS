@@ -169,7 +169,7 @@ pub fn effective_params(
             cct_kelvin: 6750.0,
             gamma: 1.05,
             contrast: 0.14,
-            brightness: 0.01,
+            brightness: 0.0,
             rgb_gain: [cal_gain[0] * 0.99, cal_gain[1] * 1.00, cal_gain[2] * 0.98],
             saturation: if use_color_matrix { 1.32 } else { 1.0 },
             black_anchor: 0.015,
@@ -178,7 +178,7 @@ pub fn effective_params(
             cct_kelvin: 6600.0,
             gamma: 0.95,
             contrast: 0.09,
-            brightness: 0.02,
+            brightness: 0.0,
             rgb_gain: cal_gain,
             saturation: if use_color_matrix { 1.18 } else { 1.0 },
             black_anchor: 0.005,
@@ -196,7 +196,7 @@ pub fn effective_params(
             cct_kelvin: 6700.0,
             gamma: 0.98,
             contrast: 0.12,
-            brightness: 0.015,
+            brightness: 0.0,
             rgb_gain: cal_gain,
             saturation: if use_color_matrix { 1.26 } else { 1.0 },
             black_anchor: 0.010,
@@ -303,8 +303,8 @@ pub fn build_gamma_ramp(params: &ColorParams) -> GammaRamp {
                 g_val
             };
 
-            // Lift + channel white-point gain (clamped safely)
-            let y = (s_val * gain + brightness * (1.0 - 0.35 * s_val)).clamp(0.0, 1.0);
+            // Lift (fades to 0 at white so highlights never clip) + channel white-point gain
+            let y = (s_val * gain + brightness * (1.0 - s_val)).clamp(0.0, 1.0);
 
             // Ensure entry 0 stays 0 on neutral brightness so blacks never gray out accidentally
             let final_y = if i == 0 && brightness <= 0.001 {
@@ -741,6 +741,44 @@ mod tests {
         }
         let mid = invert_ramp_channel(&flat, 32768.0 / 65535.0);
         assert!(mid.is_finite() && mid > 0.2 && mid < 0.8, "flat mid={mid}");
+    }
+
+    #[test]
+    fn presets_preserve_black_and_fps_does_not_clip_highlights() {
+        let panel = PanelInfo::b156han02_1_fallback();
+        for mode in [SplendidMode::Scenery, SplendidMode::Racing, SplendidMode::RtsRpg] {
+            let p = effective_params(mode, 2, 0.65, true, true, true, &ColorParams::default(), &panel);
+            let r = build_gamma_ramp(&p);
+            for ch in 0..3 {
+                assert_eq!(r[ch][0], 0, "{mode:?} ch={ch} lifted black to {}", r[ch][0]);
+                for i in 1..256 {
+                    assert!(r[ch][i] >= r[ch][i - 1], "{mode:?} non-monotonic ch={ch} i={i}");
+                }
+            }
+        }
+
+        let fps = effective_params(
+            SplendidMode::Fps,
+            2,
+            0.65,
+            true,
+            true,
+            true,
+            &ColorParams::default(),
+            &panel,
+        );
+        let r = build_gamma_ramp(&fps);
+        for ch in 0..3 {
+            assert!(
+                r[ch][254] < 65535,
+                "FPS ch={ch} clipped before input 255: {}",
+                r[ch][254]
+            );
+            assert_eq!(r[ch][255], 65535);
+            for i in 1..256 {
+                assert!(r[ch][i] >= r[ch][i - 1], "FPS non-monotonic ch={ch} i={i}");
+            }
+        }
     }
 
     #[test]
