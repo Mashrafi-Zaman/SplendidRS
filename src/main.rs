@@ -14,7 +14,7 @@ use std::path::PathBuf;
 use eframe::egui;
 
 use crate::app::SplendidApp;
-use crate::color::{build_color_matrix, build_gamma_ramp, compose_ramp, effective_params};
+use crate::color::{build_color_matrix, build_gamma_ramp, compose_ramp, effective_params, SplendidMode};
 use crate::config::{custom_icm_applies_to, load_config};
 use crate::display::{enumerate_displays, select_display_name, DisplayBackend};
 use crate::edid::{detect_system, PanelInfo};
@@ -88,17 +88,17 @@ fn main() -> eframe::Result<()> {
             None
         };
         let params = effective_params(
-            cfg.mode,
+            SplendidMode::Normal,
             cfg.eye_care_level,
             cfg.vivid_intensity,
             cfg.normal_calibrated,
-            cfg.use_color_matrix,
+            false,
             base_vcgt.is_some(),
             &cfg.manual,
             &p,
         );
         let ramp = compose_ramp(base_vcgt.as_ref(), &build_gamma_ramp(&params));
-        let bytes = build_icc_profile(&p, &system.model, cfg.mode.label(), &ramp);
+        let bytes = build_icc_profile(&p, &system.model, "Normal", &ramp);
         let out_path = args
             .get(pos + 1)
             .map(PathBuf::from)

@@ -204,8 +204,17 @@ impl SplendidApp {
         )
     }
 
-    fn active_ramp(&self) -> GammaRamp {
-        let params = self.active_params();
+    fn normal_ramp(&self) -> GammaRamp {
+        let params = effective_params(
+            SplendidMode::Normal,
+            self.config.eye_care_level,
+            self.config.vivid_intensity,
+            self.config.normal_calibrated,
+            false,
+            self.active_vcgt().is_some(),
+            &self.config.manual,
+            &self.current_panel,
+        );
         compose_ramp(self.active_vcgt(), &build_gamma_ramp(&params))
     }
 
@@ -1113,11 +1122,11 @@ impl SplendidApp {
                 ))
                 .clicked()
             {
-                let ramp = self.active_ramp();
+                let ramp = self.normal_ramp();
                 let bytes = build_icc_profile(
                     &panel,
                     &self.system.model,
-                    self.config.mode.label(),
+                    "Normal",
                     &ramp,
                 );
                 if let Some(path) = rfd::FileDialog::new()
@@ -1142,11 +1151,11 @@ impl SplendidApp {
                 ))
                 .clicked()
             {
-                let ramp = self.active_ramp();
+                let ramp = self.normal_ramp();
                 let bytes = build_icc_profile(
                     &panel,
                     &self.system.model,
-                    self.config.mode.label(),
+                    "Normal",
                     &ramp,
                 );
                 let tmp = std::env::temp_dir().join(&icm_name);

@@ -353,7 +353,10 @@ pub fn install_icc_profile(path: &Path) -> Result<String, String> {
             );
         }
     }
-    Ok("Profile installed into Windows Color Management (colorcpl.exe)!".to_string())
+    Ok(
+        "Profile installed, but not assigned to your display. Open Color Management (colorcpl.exe) to assign it."
+            .to_string(),
+    )
 }
 
 fn sanitize(s: &str) -> String {
