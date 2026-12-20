@@ -265,7 +265,7 @@ fn kelvin_raw_rgb(kelvin: f32) -> [f32; 3] {
     let g = if temp <= 66.0 {
         (99.470_8 * temp.ln() - 161.119_57) / 255.0
     } else {
-        329.698_73 * (temp - 60.0).powf(-0.075_514_84) / 255.0
+        288.122_17 * (temp - 60.0).powf(-0.075_514_84) / 255.0
     }
     .clamp(0.0, 1.0);
     let b = if temp >= 66.0 {
@@ -459,6 +459,19 @@ mod tests {
         assert!((g[0] - 1.0).abs() < 0.01);
         assert!((g[1] - 1.0).abs() < 0.01);
         assert!((g[2] - 1.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn cct_above_6600k_uses_correct_green_constant() {
+        let g6700 = cct_to_rgb_gains(6700.0);
+        assert!((g6700[0] - 0.978).abs() < 0.005, "6700K R={}", g6700[0]);
+        assert!((g6700[1] - 0.960).abs() < 0.005, "6700K G={}", g6700[1]);
+        assert!((g6700[2] - 1.000).abs() < 0.005, "6700K B={}", g6700[2]);
+
+        let g9500 = cct_to_rgb_gains(9500.0);
+        assert!((g9500[0] - 0.790).abs() < 0.005, "9500K R={}", g9500[0]);
+        assert!((g9500[1] - 0.850).abs() < 0.005, "9500K G={}", g9500[1]);
+        assert!((g9500[2] - 1.000).abs() < 0.005, "9500K B={}", g9500[2]);
     }
 
     #[test]
