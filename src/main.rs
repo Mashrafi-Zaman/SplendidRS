@@ -16,8 +16,8 @@ use eframe::egui;
 use crate::app::SplendidApp;
 use crate::color::{build_color_matrix, build_gamma_ramp, compose_ramp, effective_params};
 use crate::config::load_config;
-use crate::display::{enumerate_displays, DisplayBackend};
-use crate::edid::detect_system;
+use crate::display::{enumerate_displays, select_display_name, DisplayBackend};
+use crate::edid::{detect_system, PanelInfo};
 use crate::icc::{build_icc_profile, load_builtin_vcgt, parse_icc_vcgt, save_icc_profile};
 use crate::preview::build_app_icon_rgba;
 
@@ -32,7 +32,13 @@ fn main() -> eframe::Result<()> {
     }
 
     if args.iter().any(|a| a == "--info") {
-        let p = system.primary_panel();
+        let displays = enumerate_displays();
+        let dev = select_display_name(cfg.selected_display.as_deref(), &displays);
+        let p = system
+            .panel_for_display(&dev)
+            .cloned()
+            .unwrap_or_else(|| PanelInfo::unknown(&dev));
+        println!("Display: {dev}");
         println!("Laptop: {} {}", system.manufacturer, system.model);
         println!("GPUs: {}", system.gpus.join(", "));
         println!("Panel: {} ({})", p.model_name, p.hardware_id);
@@ -56,7 +62,12 @@ fn main() -> eframe::Result<()> {
     }
 
     if let Some(pos) = args.iter().position(|a| a == "--dump-icm") {
-        let p = system.primary_panel();
+        let displays = enumerate_displays();
+        let dev = select_display_name(cfg.selected_display.as_deref(), &displays);
+        let p = system
+            .panel_for_display(&dev)
+            .cloned()
+            .unwrap_or_else(|| PanelInfo::unknown(&dev));
         let base_vcgt = if cfg.normal_calibrated {
             cfg.custom_icm_path
                 .as_ref()
@@ -80,10 +91,10 @@ fn main() -> eframe::Result<()> {
             cfg.use_color_matrix,
             base_vcgt.is_some(),
             &cfg.manual,
-            p,
+            &p,
         );
         let ramp = compose_ramp(base_vcgt.as_ref(), &build_gamma_ramp(&params));
-        let bytes = build_icc_profile(p, &system.model, cfg.mode.label(), &ramp);
+        let bytes = build_icc_profile(&p, &system.model, cfg.mode.label(), &ramp);
         let out_path = args
             .get(pos + 1)
             .map(PathBuf::from)
@@ -96,18 +107,21 @@ fn main() -> eframe::Result<()> {
     }
 
     if args.iter().any(|a| a == "--reset") {
-        let mut backend = DisplayBackend::new(None, None);
         let displays = enumerate_displays();
-        if let Some(d) = displays.first() {
-            let st = backend.reset_to_linear(&d.device_name);
-            println!("{}", st.gamma_msg);
-        }
+        let dev = select_display_name(cfg.selected_display.as_deref(), &displays);
+        let mut backend = DisplayBackend::new(Some(&dev), None);
+        let st = backend.reset_to_linear(&dev);
+        println!("{}", st.gamma_msg);
         return Ok(());
     }
 
     if args.iter().any(|a| a == "--apply") {
         let displays = enumerate_displays();
-        let p = system.primary_panel();
+        let dev = select_display_name(cfg.selected_display.as_deref(), &displays);
+        let p = system
+            .panel_for_display(&dev)
+            .cloned()
+            .unwrap_or_else(|| PanelInfo::unknown(&dev));
         let base_vcgt = if cfg.normal_calibrated {
             cfg.custom_icm_path
                 .as_ref()
@@ -131,20 +145,17 @@ fn main() -> eframe::Result<()> {
             false,
             base_vcgt.is_some(),
             &cfg.manual,
-            p,
+            &p,
         );
         let ramp = compose_ramp(base_vcgt.as_ref(), &build_gamma_ramp(&params));
         // Skip Magnification API matrix in one-shot --apply since Windows clears it on process exit.
         let mat = build_color_matrix(&params, false);
-        let target_dev = displays.first().map(|d| d.device_name.as_str());
-        let mut backend = DisplayBackend::new(target_dev, Some(&ramp));
-        if let Some(d) = displays.first() {
-            let st = backend.apply(&d.device_name, &ramp, &mat);
-            if st.gamma_ok {
-                backend.record_last_applied(&d.device_name, &ramp);
-            }
-            println!("{}", st.gamma_msg);
+        let mut backend = DisplayBackend::new(Some(&dev), Some(&ramp));
+        let st = backend.apply(&dev, &ramp, &mat);
+        if st.gamma_ok {
+            backend.record_last_applied(&dev, &ramp);
         }
+        println!("{}", st.gamma_msg);
         return Ok(());
     }
 

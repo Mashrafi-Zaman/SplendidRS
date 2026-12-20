@@ -319,6 +319,23 @@ impl DisplayBackend {
         }
     }
 
+    /// Restores the stored true original ramp for a single display and clears its `last_applied`.
+    pub fn restore_display(&mut self, device_name: &str) {
+        if let Some((_, ramp)) = self
+            .original_ramps
+            .iter()
+            .find(|(name, _)| name == device_name)
+            .cloned()
+        {
+            let _ = set_gamma_ramp(device_name, &ramp);
+        }
+        if let Some(entry) = self.state.displays.get_mut(device_name) {
+            if entry.last_applied.take().is_some() {
+                save_ramp_state(&self.state);
+            }
+        }
+    }
+
     pub fn restore_all(&mut self) {
         let saved = self.original_ramps.clone();
         for (name, ramp) in saved {
@@ -388,6 +405,19 @@ pub fn enumerate_displays() -> Vec<DisplayTarget> {
     }
     list.sort_by_key(|d| (!d.is_primary, d.device_name.clone()));
     list
+}
+
+/// Shared selected-display resolver used by both the GUI and CLI (`--apply`, `--reset`, `--dump-icm`).
+pub fn select_display_name(selected: Option<&str>, displays: &[DisplayTarget]) -> String {
+    if let Some(sel) = selected {
+        if displays.iter().any(|d| d.device_name == sel) {
+            return sel.to_string();
+        }
+    }
+    displays
+        .first()
+        .map(|d| d.device_name.clone())
+        .unwrap_or_else(|| "\\\\.\\DISPLAY1".to_string())
 }
 
 fn create_display_dc(device_name: &str) -> HDC {

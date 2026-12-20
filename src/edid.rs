@@ -114,6 +114,41 @@ impl PanelInfo {
         self.hardware_id.eq_ignore_ascii_case("AUO76A8")
             || self.model_name.to_ascii_uppercase().contains("B156HAN02")
     }
+
+    /// Neutral fallback when a selected display's EDID cannot be identified.
+    /// Does NOT assume B156HAN02.1 so built-in profiles are never misapplied.
+    pub fn unknown(device_name: &str) -> Self {
+        let (red, green, blue, white) = srgb_primaries();
+        let (srgb_area_pct, srgb_coverage_pct) = compute_srgb_metrics(&red, &green, &blue);
+        Self {
+            hardware_id: "UNKNOWN".to_string(),
+            manufacturer: "UNK".to_string(),
+            vendor_hex_be: "0000".to_string(),
+            vendor_hex_le: "0000".to_string(),
+            product_hex: "0000".to_string(),
+            model_name: format!("Unidentified ({device_name})"),
+            edid_version: "?".to_string(),
+            year: 0,
+            week: 0,
+            width_cm: 0,
+            height_cm: 0,
+            diagonal_in: 0.0,
+            width_px: 0,
+            height_px: 0,
+            refresh_hz: 0.0,
+            bit_depth: 8,
+            gamma: 2.2,
+            native_cct_k: 6500.0,
+            srgb_area_pct,
+            srgb_coverage_pct,
+            luminance_nits: 250.0,
+            red,
+            green,
+            blue,
+            white,
+            is_fallback: true,
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -125,10 +160,23 @@ pub struct SystemInfo {
 }
 
 impl SystemInfo {
-    pub fn primary_panel(&self) -> &PanelInfo {
-        // Prefer AUO / internal panel, or first detected, fallback guaranteed non-empty
-        self.panels.first().expect("panels always non-empty")
+    /// Resolves the `PanelInfo` belonging to a specific Windows display device (e.g. `\\.\DISPLAY1`).
+    /// Returns `None` if the display has no matching EDID (never assumes B156HAN02.1).
+    pub fn panel_for_display(&self, device_name: &str) -> Option<&PanelInfo> {
+        let hwid = monitor_hwid_for_device(device_name);
+        find_panel_by_hwid(&self.panels, hwid.as_deref())
     }
+}
+
+/// Pure lookup matching a monitor hardware ID against detected EDID panels.
+pub fn find_panel_by_hwid<'a>(panels: &'a [PanelInfo], hwid: Option<&str>) -> Option<&'a PanelInfo> {
+    let target = hwid?;
+    if target.is_empty() {
+        return None;
+    }
+    panels
+        .iter()
+        .find(|p| p.hardware_id.eq_ignore_ascii_case(target))
 }
 
 pub fn detect_system() -> SystemInfo {
@@ -147,10 +195,7 @@ pub fn detect_system() -> SystemInfo {
     .unwrap_or_else(|| "GL553VD".to_string());
 
     let gpus = detect_gpus();
-    let mut panels = detect_panels_from_registry();
-    if panels.is_empty() {
-        panels.push(PanelInfo::b156han02_1_fallback());
-    }
+    let panels = detect_panels_from_registry();
 
     SystemInfo {
         manufacturer,
@@ -206,6 +251,35 @@ fn detect_panels_from_registry() -> Vec<PanelInfo> {
     panels
 }
 
+/// Queries `EnumDisplayDevicesW` for the monitor hardware ID attached to `device_name`.
+/// Parses `"MONITOR\\<HWID>\\..."` and returns `<HWID>`.
+pub fn monitor_hwid_for_device(device_name: &str) -> Option<String> {
+    let dev_w = to_wide_null(device_name);
+    unsafe {
+        let mut mon: DISPLAY_DEVICEW = std::mem::zeroed();
+        mon.cb = std::mem::size_of::<DISPLAY_DEVICEW>() as u32;
+        if EnumDisplayDevicesW(dev_w.as_ptr(), 0, &mut mon, 0) == 0 {
+            return None;
+        }
+        let end = mon
+            .DeviceID
+            .iter()
+            .position(|&c| c == 0)
+            .unwrap_or(mon.DeviceID.len());
+        let dev_id = OsString::from_wide(&mon.DeviceID[..end])
+            .to_string_lossy()
+            .into_owned();
+        let mut parts = dev_id.split('\\');
+        let _ = parts.next();
+        let hwid = parts.next()?;
+        if hwid.is_empty() {
+            None
+        } else {
+            Some(hwid.to_string())
+        }
+    }
+}
+
 fn detect_active_monitor_hwids() -> Vec<String> {
     let mut hwids = Vec::new();
     unsafe {
@@ -220,25 +294,16 @@ fn detect_active_monitor_hwids() -> Vec<String> {
             if (adapter.StateFlags & DISPLAY_DEVICE_ATTACHED_TO_DESKTOP) == 0 {
                 continue;
             }
-            let mut mon: DISPLAY_DEVICEW = std::mem::zeroed();
-            mon.cb = std::mem::size_of::<DISPLAY_DEVICEW>() as u32;
-            if EnumDisplayDevicesW(adapter.DeviceName.as_ptr(), 0, &mut mon, 0) != 0 {
-                let end = mon
-                    .DeviceID
-                    .iter()
-                    .position(|&c| c == 0)
-                    .unwrap_or(mon.DeviceID.len());
-                let dev_id = OsString::from_wide(&mon.DeviceID[..end])
-                    .to_string_lossy()
-                    .into_owned();
-                // Typical format: "MONITOR\\AUO76A8\\{4d36e96e-...}\\0001"
-                let mut parts = dev_id.split('\\');
-                let _ = parts.next();
-                if let Some(hwid) = parts.next() {
-                    if !hwid.is_empty() {
-                        hwids.push(hwid.to_string());
-                    }
-                }
+            let end = adapter
+                .DeviceName
+                .iter()
+                .position(|&c| c == 0)
+                .unwrap_or(adapter.DeviceName.len());
+            let dev_name = OsString::from_wide(&adapter.DeviceName[..end])
+                .to_string_lossy()
+                .into_owned();
+            if let Some(hwid) = monitor_hwid_for_device(&dev_name) {
+                hwids.push(hwid);
             }
         }
     }
@@ -578,4 +643,38 @@ fn enum_subkeys(root: HKEY, subkey: &str) -> Vec<String> {
         RegCloseKey(hkey);
     }
     names
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn find_panel_by_hwid_matches_exact_and_never_assumes_b156() {
+        let mut ext = PanelInfo::unknown("\\\\.\\DISPLAY2");
+        ext.hardware_id = "DEL40A1".to_string();
+        ext.model_name = "DELL U2415".to_string();
+        ext.is_fallback = false;
+        let panels = vec![PanelInfo::b156han02_1_fallback(), ext];
+
+        let m1 = find_panel_by_hwid(&panels, Some("auo76a8")).unwrap();
+        assert!(m1.is_b156han02_1());
+
+        let m2 = find_panel_by_hwid(&panels, Some("DEL40A1")).unwrap();
+        assert!(!m2.is_b156han02_1());
+        assert_eq!(m2.hardware_id, "DEL40A1");
+
+        // Unknown / missing monitor ID must return None (never B156HAN02.1)
+        assert!(find_panel_by_hwid(&panels, Some("ACR9999")).is_none());
+        assert!(find_panel_by_hwid(&panels, None).is_none());
+        assert!(find_panel_by_hwid(&panels, Some("")).is_none());
+    }
+
+    #[test]
+    fn unknown_panel_is_not_b156han02_1_and_is_neutral() {
+        let u = PanelInfo::unknown("\\\\.\\DISPLAY2");
+        assert!(!u.is_b156han02_1());
+        assert!(u.is_fallback);
+        assert_eq!(u.native_cct_k, 6500.0);
+    }
 }

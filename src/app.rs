@@ -12,8 +12,8 @@ use crate::color::{
 };
 use crate::config::{save_config, AppConfig};
 use crate::display::{
-    apply_dwm_titlebar_theme, enumerate_displays, is_autostart_enabled, set_autostart,
-    ApplyStatus, DisplayBackend, DisplayTarget,
+    apply_dwm_titlebar_theme, enumerate_displays, is_autostart_enabled, select_display_name,
+    set_autostart, ApplyStatus, DisplayBackend, DisplayTarget,
 };
 use crate::edid::{srgb_primaries, SystemInfo};
 use crate::icc::{
@@ -70,6 +70,7 @@ pub struct SplendidApp {
     measured_vcgt: Option<GammaRamp>,
     measured_label: String,
     measured_summary: String,
+    current_panel: crate::edid::PanelInfo,
     last_reapply: Instant,
     bypassed: bool,
     dwm_is_dark: Option<bool>,
@@ -91,10 +92,14 @@ impl SplendidApp {
                 .load_texture("splendid_logo", logo_img, TextureOptions::LINEAR);
 
         let displays = enumerate_displays();
-        let device = selected_device_name(&config, &displays);
+        let device = select_display_name(config.selected_display.as_deref(), &displays);
 
-        let panel = system.primary_panel();
-        let (measured_vcgt, measured_label, measured_summary) = load_baseline_vcgt(&config, panel);
+        let current_panel = system
+            .panel_for_display(&device)
+            .cloned()
+            .unwrap_or_else(|| crate::edid::PanelInfo::unknown(&device));
+        let (measured_vcgt, measured_label, measured_summary) =
+            load_baseline_vcgt(&config, &current_panel);
         let params = effective_params(
             config.mode,
             config.eye_care_level,
@@ -103,7 +108,7 @@ impl SplendidApp {
             config.use_color_matrix,
             measured_vcgt.is_some(),
             &config.manual,
-            panel,
+            &current_panel,
         );
         let base = if config.normal_calibrated {
             measured_vcgt.as_ref()
@@ -149,6 +154,7 @@ impl SplendidApp {
             measured_vcgt,
             measured_label,
             measured_summary,
+            current_panel,
             last_reapply: Instant::now(),
             bypassed,
             dwm_is_dark: None,
@@ -156,7 +162,20 @@ impl SplendidApp {
     }
 
     fn device_name(&self) -> String {
-        selected_device_name(&self.config, &self.displays)
+        select_display_name(self.config.selected_display.as_deref(), &self.displays)
+    }
+
+    fn reload_panel_for_current_display(&mut self) {
+        let dev = self.device_name();
+        self.current_panel = self
+            .system
+            .panel_for_display(&dev)
+            .cloned()
+            .unwrap_or_else(|| crate::edid::PanelInfo::unknown(&dev));
+        let (v, l, s) = load_baseline_vcgt(&self.config, &self.current_panel);
+        self.measured_vcgt = v;
+        self.measured_label = l;
+        self.measured_summary = s;
     }
 
     fn active_vcgt(&self) -> Option<&GammaRamp> {
@@ -176,7 +195,7 @@ impl SplendidApp {
             self.config.use_color_matrix,
             self.active_vcgt().is_some(),
             &self.config.manual,
-            self.system.primary_panel(),
+            &self.current_panel,
         )
     }
 
@@ -332,7 +351,7 @@ impl SplendidApp {
     }
 
     fn draw_header(&mut self, ctx: &egui::Context, p: Palette) {
-        let panel = self.system.primary_panel();
+        let panel = &self.current_panel;
         egui::TopBottomPanel::top("header_bar")
             .min_height(62.0)
             .frame(
@@ -664,7 +683,7 @@ impl SplendidApp {
                 ));
                 ui.add_space(4.0);
                 // Profile selector (all 7 measured X-Rite i1Pro 2 B156HAN02.1 units + 7-Unit Average!)
-                let panel = self.system.primary_panel().clone();
+                let panel = self.current_panel.clone();
                 if panel.is_b156han02_1() {
                     let prev_id = self.config.builtin_profile_id.clone();
                     let prev_custom = self.config.custom_icm_path.clone();
@@ -993,7 +1012,7 @@ impl SplendidApp {
     }
 
     fn draw_panel_view(&mut self, ui: &mut egui::Ui, p: Palette) {
-        let panel = self.system.primary_panel().clone();
+        let panel = self.current_panel.clone();
         let icm_name = panel.splendid_icm_filename(&self.system.model, "8086");
 
         m3_card_frame(16.0).show(ui, |ui| {
@@ -1182,8 +1201,11 @@ impl SplendidApp {
                         if ui
                             .selectable_label(current_dev == d.device_name, label)
                             .clicked()
+                            && current_dev != d.device_name
                         {
+                            self.backend.restore_display(&current_dev);
                             self.config.selected_display = Some(d.device_name.clone());
+                            self.reload_panel_for_current_display();
                             self.trigger_apply(false);
                         }
                     }
@@ -1596,16 +1618,4 @@ fn load_baseline_vcgt(
         "No measured VCGT for this panel (using neutral 1:1)".to_string(),
         String::new(),
     )
-}
-
-fn selected_device_name(cfg: &AppConfig, displays: &[DisplayTarget]) -> String {
-    if let Some(sel) = &cfg.selected_display {
-        if displays.iter().any(|d| &d.device_name == sel) {
-            return sel.clone();
-        }
-    }
-    displays
-        .first()
-        .map(|d| d.device_name.clone())
-        .unwrap_or_else(|| "\\\\.\\DISPLAY1".to_string())
 }
