@@ -638,8 +638,17 @@ impl SplendidApp {
         let gap = 10.0;
         let total_w = ui.available_width();
         let tile_w = (total_w - gap * 3.0) / 4.0;
+        let normal_sub = if self.config.custom_icm_path.is_none()
+            && !BUILTIN_PROFILES
+                .iter()
+                .any(|pr| pr.id == self.config.builtin_profile_id)
+        {
+            "My Tuning"
+        } else {
+            "Measured profile"
+        };
         let modes = [
-            (SplendidMode::Normal, "Normal", "X-Rite Balanced", 0),
+            (SplendidMode::Normal, "Normal", normal_sub, 0),
             (SplendidMode::EyeCare, "Eye Care", "Low Blue Light", 1),
             (SplendidMode::Vivid, "Vivid", "Rich Saturation", 2),
             (SplendidMode::Manual, "Manual", "Custom Tuning", 3),
@@ -782,13 +791,20 @@ impl SplendidApp {
                 {
                     self.config.manual = ColorParams::default();
                     self.config.mode = SplendidMode::Normal;
+                    self.config.builtin_profile_id = MY_TUNING_PROFILE_ID.to_string();
+                    self.config.custom_icm_path = None;
+                    self.config.custom_icm_hwid = None;
                     self.config.normal_calibrated = true;
                     self.config.use_color_matrix = true;
                     self.config.eye_care_level = 2;
                     self.config.vivid_intensity = 0.65;
+                    let panel = self.current_panel.clone();
+                    let (v, l, s) = load_baseline_vcgt(&self.config, &panel);
+                    self.measured_vcgt = v;
+                    self.measured_label = l;
+                    self.measured_summary = s;
                     self.trigger_apply(true);
-                    self.toasts
-                        .push_result("Reset to calibrated Normal defaults", false);
+                    self.toasts.push_result("Reset to My Tuning", false);
                 }
                 if ui
                     .add(m3_secondary_button("Re-apply", Vec2::new(92.0, 32.0), true))
@@ -807,11 +823,7 @@ impl SplendidApp {
         let mut changed_slider = false;
         match self.config.mode {
             SplendidMode::Normal => {
-                ui.label(display_text(
-                    "Normal Mode — Measured Calibration",
-                    14.0,
-                    p.on_surface,
-                ));
+                ui.label(display_text("Normal Mode", 14.0, p.on_surface));
                 ui.add_space(4.0);
                 // Profile selector: My Tuning (Default), ThinkPad E590, IdeaPad 5
                 let panel = self.current_panel.clone();
@@ -897,7 +909,7 @@ impl SplendidApp {
                     changed |= m3_switch(ui, &mut self.config.normal_calibrated);
                     ui.add_space(4.0);
                     ui.label(body_text(
-                        "Apply selected measured ICM calibration (off = 1:1 bypass)",
+                        "Apply selected profile (off = 1:1 bypass)",
                         12.0,
                         p.on_surface,
                     ));
