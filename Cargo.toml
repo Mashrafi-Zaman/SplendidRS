@@ -1,6 +1,6 @@
 [package]
 name = "splendid-rs"
-version = "2.0.2"
+version = "2.0.3"
 edition = "2021"
 description = "Material 3 Expressive ASUS Splendid remake for GL553VD / AUO B156HAN02.1 (AUO76A8)"
 
