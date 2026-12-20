@@ -1,6 +1,6 @@
 use std::path::Path;
 
-use crate::color::{average_ramps, GammaRamp};
+use crate::color::{average_ramps, build_gamma_ramp, ColorParams, GammaRamp};
 use crate::edid::{Chromaticity, PanelInfo};
 
 /// Embedded real X-Rite i1Pro 2 spectrophotometer-measured profile (#1 match to AUO76A8).
@@ -68,12 +68,32 @@ pub const BUILTIN_PROFILES: &[BuiltinProfile] = &[
     },
 ];
 
+pub const MY_TUNING_PROFILE_ID: &str = "my_tuning";
+pub const MY_TUNING_PROFILE_LABEL: &str = "My Tuning (Default)";
+pub const MY_TUNING_PROFILE_SUMMARY: &str = "Gamma 1.15, contrast -0.10, no measured profile";
+
 pub const AVG7_PROFILE_ID: &str = "avg7";
 pub const AVG7_PROFILE_LABEL: &str = "7-Unit B156HAN02.1 Average (Balanced Ensemble)";
 pub const AVG7_PROFILE_SUMMARY: &str =
     "Mean of 7 X-Rite i1Pro 2 units · removes single-panel warm/cool bias";
 
 pub fn load_builtin_vcgt(profile_id: &str) -> Option<(GammaRamp, &'static str, &'static str)> {
+    if profile_id == MY_TUNING_PROFILE_ID {
+        let params = ColorParams {
+            cct_kelvin: 6500.0,
+            gamma: 1.15,
+            contrast: -0.10,
+            brightness: 0.0,
+            rgb_gain: [1.0, 1.0, 1.0],
+            saturation: 1.0,
+            black_anchor: 0.0,
+        };
+        return Some((
+            build_gamma_ramp(&params),
+            MY_TUNING_PROFILE_LABEL,
+            MY_TUNING_PROFILE_SUMMARY,
+        ));
+    }
     if profile_id == AVG7_PROFILE_ID {
         let ramps: Vec<GammaRamp> = BUILTIN_PROFILES
             .iter()
@@ -536,4 +556,42 @@ fn invert_3x3(m: [[f64; 3]; 3]) -> Option<[[f64; 3]; 3]> {
             (m[0][0] * m[1][1] - m[0][1] * m[1][0]) * id,
         ],
     ])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn my_tuning_profile_ramp_matches_expected_curve() {
+        let (ramp, label, summary) =
+            load_builtin_vcgt(MY_TUNING_PROFILE_ID).expect("my_tuning must load");
+        assert_eq!(label, "My Tuning (Default)");
+        assert_eq!(summary, "Gamma 1.15, contrast -0.10, no measured profile");
+
+        for ch in 0..3 {
+            assert_eq!(ramp[ch][0], 0);
+            assert_eq!(ramp[ch][255], 65535);
+            for i in 1..256 {
+                assert!(
+                    ramp[ch][i] >= ramp[ch][i - 1],
+                    "non-monotonic at ch {ch} idx {i}"
+                );
+            }
+        }
+        for i in 0..256 {
+            assert_eq!(ramp[0][i], ramp[1][i], "R != G at {i}");
+            assert_eq!(ramp[0][i], ramp[2][i], "R != B at {i}");
+        }
+        let v128 = ramp[0][128] as f32 / 65535.0;
+        let v243 = ramp[0][243] as f32 / 65535.0;
+        assert!(
+            (v128 - 0.457).abs() < 0.003,
+            "index 128 was {v128:.4}, expected ~0.457"
+        );
+        assert!(
+            (v243 - 0.941).abs() < 0.003,
+            "index 243 was {v243:.4}, expected ~0.941"
+        );
+    }
 }
