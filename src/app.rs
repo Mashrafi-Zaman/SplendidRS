@@ -707,7 +707,7 @@ impl SplendidApp {
                     fg_sub,
                 );
 
-                if resp.clicked() && self.config.mode != mode {
+                if resp.clicked() && (self.config.mode != mode || self.bypassed) {
                     self.config.mode = mode;
                     self.trigger_apply(true);
                 }
