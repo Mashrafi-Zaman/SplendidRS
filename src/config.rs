@@ -89,22 +89,68 @@ pub fn config_path() -> Option<PathBuf> {
     dirs::config_dir().map(|d| d.join("SplendidRS").join("config.json"))
 }
 
-pub fn parse_config(text: &str) -> AppConfig {
-    let mut cfg: AppConfig = serde_json::from_str(text).unwrap_or_default();
+fn config_backup_path(path: &std::path::Path) -> PathBuf {
+    path.with_file_name("config.backup.json")
+}
+
+fn config_bad_path(path: &std::path::Path) -> PathBuf {
+    path.with_file_name("config.bad.json")
+}
+
+/// Strictly parses a config JSON string, migrating legacy `Srgb` mode to `Normal`.
+pub fn parse_config_strict(text: &str) -> Result<AppConfig, serde_json::Error> {
+    let mut cfg: AppConfig = serde_json::from_str(text)?;
     if cfg.mode == SplendidMode::Srgb {
         cfg.mode = SplendidMode::Normal;
     }
-    cfg
+    Ok(cfg)
+}
+
+#[cfg(test)]
+pub fn parse_config(text: &str) -> AppConfig {
+    parse_config_strict(text).unwrap_or_default()
+}
+
+pub fn load_config_from(path: &std::path::Path) -> AppConfig {
+    let backup = config_backup_path(path);
+    match std::fs::read_to_string(path) {
+        Ok(text) => match parse_config_strict(&text) {
+            Ok(cfg) => return cfg,
+            Err(_) => {
+                // Preserve damaged file for inspection before falling back to backup.
+                let bad = config_bad_path(path);
+                let _ = std::fs::remove_file(&bad);
+                let _ = std::fs::rename(path, &bad);
+            }
+        },
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            if let Ok(btext) = std::fs::read_to_string(&backup) {
+                if let Ok(cfg) = parse_config_strict(&btext) {
+                    return cfg;
+                }
+            }
+            return AppConfig::default();
+        }
+        Err(_) => {
+            let bad = config_bad_path(path);
+            let _ = std::fs::remove_file(&bad);
+            let _ = std::fs::rename(path, &bad);
+        }
+    }
+
+    if let Ok(btext) = std::fs::read_to_string(&backup) {
+        if let Ok(cfg) = parse_config_strict(&btext) {
+            return cfg;
+        }
+    }
+    AppConfig::default()
 }
 
 pub fn load_config() -> AppConfig {
     let Some(path) = config_path() else {
         return AppConfig::default();
     };
-    let Ok(text) = std::fs::read_to_string(&path) else {
-        return AppConfig::default();
-    };
-    parse_config(&text)
+    load_config_from(&path)
 }
 
 /// Atomically writes `data` to `path` via a sibling temp file and replace.
@@ -170,13 +216,21 @@ pub fn atomic_write_bytes(path: &std::path::Path, data: &[u8]) -> std::io::Resul
     }
 }
 
+pub fn save_config_to(path: &std::path::Path, cfg: &AppConfig) {
+    if let Ok(json) = serde_json::to_string_pretty(cfg) {
+        let bytes = json.as_bytes();
+        // Keep config.backup.json as a copy of the last valid saved config.
+        let _ = atomic_write_bytes(path, bytes);
+        let backup = config_backup_path(path);
+        let _ = atomic_write_bytes(&backup, bytes);
+    }
+}
+
 pub fn save_config(cfg: &AppConfig) {
     let Some(path) = config_path() else {
         return;
     };
-    if let Ok(json) = serde_json::to_string_pretty(cfg) {
-        let _ = atomic_write_bytes(&path, json.as_bytes());
-    }
+    save_config_to(&path, cfg);
 }
 
 /// Pure decision function for `--restore` (scheduled task).
@@ -273,6 +327,43 @@ mod tests {
             .filter_map(|e| e.ok())
             .collect();
         assert_eq!(entries.len(), 1, "expected no leftover temp files");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn load_config_valid_damaged_with_backup_and_both_damaged() {
+        let dir = std::env::temp_dir().join(format!("splendidrs_backup_test_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let cfg_path = dir.join("config.json");
+        let backup_path = dir.join("config.backup.json");
+        let bad_path = dir.join("config.bad.json");
+
+        // 1. Valid config loads and save updates backup
+        let mut orig = AppConfig::default();
+        orig.eye_care_level = 4;
+        orig.builtin_profile_id = "gf63_9sc".to_string();
+        save_config_to(&cfg_path, &orig);
+        assert!(backup_path.exists());
+        let loaded = load_config_from(&cfg_path);
+        assert_eq!(loaded.eye_care_level, 4);
+        assert_eq!(loaded.builtin_profile_id, "gf63_9sc");
+
+        // 2. Damaged config.json with good backup -> renames to config.bad.json & loads backup
+        std::fs::write(&cfg_path, "{ not valid json !!!").unwrap();
+        let recovered = load_config_from(&cfg_path);
+        assert!(bad_path.exists(), "damaged config should be renamed to config.bad.json");
+        assert!(!cfg_path.exists());
+        assert_eq!(recovered.eye_care_level, 4);
+        assert_eq!(recovered.builtin_profile_id, "gf63_9sc");
+
+        // 3. Both damaged -> returns defaults and renames damaged config.json
+        std::fs::write(&cfg_path, "{{{broken").unwrap();
+        std::fs::write(&backup_path, "}}}also broken").unwrap();
+        let def = load_config_from(&cfg_path);
+        assert!(bad_path.exists());
+        assert_eq!(def.eye_care_level, AppConfig::default().eye_care_level);
+        assert_eq!(def.builtin_profile_id, "e590");
+
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
