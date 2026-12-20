@@ -16,7 +16,7 @@ use windows_sys::Win32::System::Registry::{
 };
 
 use crate::color::{identity_ramp, is_identity_matrix, ColorMatrix, GammaRamp, IDENTITY_MATRIX};
-use crate::config::config_path;
+use crate::config::{atomic_write_bytes, config_path};
 
 /// Max per-entry difference tolerated when matching a driver-read ramp against a saved ramp.
 /// Covers 8-bit GPU LUT quantization rounding (65535 / 255 = 257).
@@ -80,11 +80,8 @@ fn save_ramp_state(state: &RampStateFile) {
     let Some(path) = ramp_state_path() else {
         return;
     };
-    if let Some(parent) = path.parent() {
-        let _ = std::fs::create_dir_all(parent);
-    }
     if let Ok(json) = serde_json::to_string_pretty(state) {
-        let _ = std::fs::write(path, json);
+        let _ = atomic_write_bytes(&path, json.as_bytes());
     }
 }
 
@@ -164,6 +161,7 @@ struct MagApi {
 pub struct DisplayBackend {
     original_ramps: Vec<(String, GammaRamp)>,
     state: RampStateFile,
+    state_dirty: bool,
     mag_api: Option<MagApi>,
     mag_initialized: bool,
     current_ramp: GammaRamp,
@@ -216,6 +214,7 @@ impl DisplayBackend {
         Self {
             original_ramps,
             state,
+            state_dirty: false,
             mag_api,
             mag_initialized: false,
             current_ramp: identity_ramp(),
@@ -223,12 +222,27 @@ impl DisplayBackend {
         }
     }
 
-    /// Persist the last ramp SplendidRS settled on for a display (call when a change settles,
-    /// not on every intermediate animation frame).
+    /// Persist the last ramp SplendidRS settled on for a display immediately.
     pub fn record_last_applied(&mut self, device_name: &str, ramp: &GammaRamp) {
         let entry = self.state.displays.entry(device_name.to_string()).or_default();
         entry.last_applied = Some(StoredRamp::from_ramp(ramp));
+        self.state_dirty = false;
         save_ramp_state(&self.state);
+    }
+
+    /// Stage a ramp update in memory without hitting disk yet (flushed by `flush_ramp_state`).
+    pub fn stage_last_applied(&mut self, device_name: &str, ramp: &GammaRamp) {
+        let entry = self.state.displays.entry(device_name.to_string()).or_default();
+        entry.last_applied = Some(StoredRamp::from_ramp(ramp));
+        self.state_dirty = true;
+    }
+
+    /// Atomically flush any pending `ramp_state.json` update to disk.
+    pub fn flush_ramp_state(&mut self) {
+        if self.state_dirty {
+            self.state_dirty = false;
+            save_ramp_state(&self.state);
+        }
     }
 
     pub fn clear_last_applied(&mut self, device_name: &str) {
@@ -345,6 +359,7 @@ impl DisplayBackend {
             }
         }
         save_ramp_state(&self.state);
+        self.state_dirty = false;
         if self.mag_initialized {
             if let Some(api) = &self.mag_api {
                 let _ = (api.set_color)(IDENTITY_MATRIX.as_ptr());

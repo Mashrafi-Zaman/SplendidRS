@@ -107,15 +107,75 @@ pub fn load_config() -> AppConfig {
     parse_config(&text)
 }
 
+/// Atomically writes `data` to `path` via a sibling temp file and replace.
+pub fn atomic_write_bytes(path: &std::path::Path, data: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let tmp_name = format!(
+        "{}.tmp.{}",
+        path.file_name().unwrap_or_default().to_string_lossy(),
+        std::process::id()
+    );
+    let tmp_path = path.with_file_name(tmp_name);
+    {
+        let mut f = std::fs::File::create(&tmp_path)?;
+        f.write_all(data)?;
+        let _ = f.sync_all();
+    }
+    #[cfg(windows)]
+    {
+        #[link(name = "kernel32")]
+        extern "system" {
+            fn MoveFileExW(
+                lp_existing_file_name: *const u16,
+                lp_new_file_name: *const u16,
+                dw_flags: u32,
+            ) -> i32;
+        }
+        const MOVEFILE_REPLACE_EXISTING: u32 = 0x1;
+        const MOVEFILE_WRITE_THROUGH: u32 = 0x8;
+        let from_w: Vec<u16> = tmp_path
+            .to_string_lossy()
+            .encode_utf16()
+            .chain(std::iter::once(0))
+            .collect();
+        let to_w: Vec<u16> = path
+            .to_string_lossy()
+            .encode_utf16()
+            .chain(std::iter::once(0))
+            .collect();
+        let ok = unsafe {
+            MoveFileExW(
+                from_w.as_ptr(),
+                to_w.as_ptr(),
+                MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
+            )
+        };
+        if ok != 0 {
+            return Ok(());
+        }
+        let err = std::io::Error::last_os_error();
+        let _ = std::fs::remove_file(&tmp_path);
+        return Err(err);
+    }
+    #[cfg(not(windows))]
+    {
+        if let Err(e) = std::fs::rename(&tmp_path, path) {
+            let _ = std::fs::remove_file(&tmp_path);
+            return Err(e);
+        }
+        Ok(())
+    }
+}
+
 pub fn save_config(cfg: &AppConfig) {
     let Some(path) = config_path() else {
         return;
     };
-    if let Some(parent) = path.parent() {
-        let _ = std::fs::create_dir_all(parent);
-    }
     if let Ok(json) = serde_json::to_string_pretty(cfg) {
-        let _ = std::fs::write(path, json);
+        let _ = atomic_write_bytes(&path, json.as_bytes());
     }
 }
 
@@ -197,5 +257,22 @@ mod tests {
         cfg.auto_restore = true;
         cfg.restore_on_exit = true;
         assert!(!should_auto_restore(&cfg));
+    }
+
+    #[test]
+    fn atomic_write_bytes_creates_and_replaces_without_temp_leftover() {
+        let dir = std::env::temp_dir().join(format!("splendidrs_atomic_test_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let target = dir.join("config.json");
+        atomic_write_bytes(&target, b"{\"v\":1}").expect("first write");
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "{\"v\":1}");
+        atomic_write_bytes(&target, b"{\"v\":2}").expect("replace write");
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "{\"v\":2}");
+        let entries: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .collect();
+        assert_eq!(entries.len(), 1, "expected no leftover temp files");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

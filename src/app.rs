@@ -36,6 +36,7 @@ use crate::ui::{
 
 const TRANSITION_DURATION: Duration = Duration::from_millis(260);
 const REAPPLY_INTERVAL: Duration = Duration::from_secs(30);
+const SAVE_DEBOUNCE: Duration = Duration::from_millis(300);
 
 struct Transition {
     from_ramp: GammaRamp,
@@ -78,6 +79,7 @@ pub struct SplendidApp {
     last_reapply: Instant,
     bypassed: bool,
     dwm_is_dark: Option<bool>,
+    save_due_at: Option<Instant>,
 }
 
 impl SplendidApp {
@@ -169,6 +171,7 @@ impl SplendidApp {
             last_reapply: Instant::now(),
             bypassed,
             dwm_is_dark: None,
+            save_due_at: None,
         }
     }
 
@@ -224,14 +227,40 @@ impl SplendidApp {
         compose_ramp(self.active_vcgt(), &build_gamma_ramp(&params))
     }
 
-    fn trigger_apply(&mut self, animate: bool) {
+    fn flush_pending_saves(&mut self) {
+        if self.save_due_at.take().is_some() {
+            save_config(&self.config);
+            self.backend.flush_ramp_state();
+        }
+    }
+
+    fn trigger_apply_debounced(&mut self) {
         self.bypassed = false;
         self.config.correction_enabled = true;
         let params = self.active_params();
         let target_ramp = compose_ramp(self.active_vcgt(), &build_gamma_ramp(&params));
         let target_matrix = build_color_matrix(&params, self.config.use_color_matrix);
         self.preview_dirty = true;
+        self.transition = None;
+        let dev = self.device_name();
+        self.status = self.backend.apply(&dev, &target_ramp, &target_matrix);
+        if self.status.gamma_ok {
+            self.backend.stage_last_applied(&dev, &target_ramp);
+        }
+        self.last_reapply = Instant::now();
+        self.save_due_at = Some(Instant::now() + SAVE_DEBOUNCE);
+    }
+
+    fn trigger_apply(&mut self, animate: bool) {
+        self.bypassed = false;
+        self.config.correction_enabled = true;
+        self.save_due_at = None;
+        let params = self.active_params();
+        let target_ramp = compose_ramp(self.active_vcgt(), &build_gamma_ramp(&params));
+        let target_matrix = build_color_matrix(&params, self.config.use_color_matrix);
+        self.preview_dirty = true;
         save_config(&self.config);
+        self.backend.flush_ramp_state();
 
         if animate && self.config.smooth_transitions {
             self.transition = Some(Transition {
@@ -728,6 +757,7 @@ impl SplendidApp {
 
     fn draw_mode_controls(&mut self, ui: &mut egui::Ui, p: Palette) {
         let mut changed = false;
+        let mut changed_slider = false;
         match self.config.mode {
             SplendidMode::Normal => {
                 ui.label(display_text(
@@ -879,7 +909,7 @@ impl SplendidApp {
                 });
                 ui.add_space(6.0);
                 let sl_w = ui.available_width();
-                changed |= m3_chunky_slider(
+                changed_slider |= m3_chunky_slider(
                     ui,
                     &mut self.config.vivid_intensity,
                     0.0,
@@ -964,7 +994,7 @@ impl SplendidApp {
                         ui.label(body_text("Cool (9500K)", 10.8, p.on_surface_variant));
                     });
                 });
-                changed |= m3_chunky_slider(
+                changed_slider |= m3_chunky_slider(
                     ui,
                     &mut self.config.manual.cct_kelvin,
                     3800.0,
@@ -1011,7 +1041,7 @@ impl SplendidApp {
                                 },
                             );
                             if m3_chunky_slider(ui, val, min, max, step, sl_w, col) {
-                                changed = true;
+                                changed_slider = true;
                             }
                             ui.allocate_ui_with_layout(
                                 Vec2::new(56.0, 24.0),
@@ -1064,6 +1094,8 @@ impl SplendidApp {
 
         if changed {
             self.trigger_apply(false);
+        } else if changed_slider {
+            self.trigger_apply_debounced();
         }
     }
 
@@ -1424,8 +1456,9 @@ impl eframe::App for SplendidApp {
         }
         self.step_transition(ctx);
 
-        // On close: always save config; flush running transition or restore original.
+        // On close: always flush config and ramp_state; flush running transition or restore original.
         if ctx.input(|i| i.viewport().close_requested()) {
+            self.save_due_at = None;
             save_config(&self.config);
             if self.config.restore_on_exit {
                 self.transition = None;
@@ -1437,6 +1470,18 @@ impl eframe::App for SplendidApp {
                 if self.status.gamma_ok {
                     self.backend.record_last_applied(&dev, &tr.to_ramp);
                 }
+            } else {
+                self.backend.flush_ramp_state();
+            }
+        }
+
+        // Flush debounced slider saves (~300 ms after last drag change)
+        if let Some(due) = self.save_due_at {
+            let now = Instant::now();
+            if now >= due {
+                self.flush_pending_saves();
+            } else {
+                ctx.request_repaint_after(due - now);
             }
         }
 
