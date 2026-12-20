@@ -379,7 +379,11 @@ impl SplendidApp {
 
                 ui.add_space(8.0);
                 ui.vertical_centered(|ui| {
-                    ui.label(body_text("v2.0.0", 11.0, p.on_surface_variant));
+                    ui.label(body_text(
+                        concat!("v", env!("CARGO_PKG_VERSION")),
+                        11.0,
+                        p.on_surface_variant,
+                    ));
                 });
             });
     }

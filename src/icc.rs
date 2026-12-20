@@ -19,7 +19,7 @@ pub struct BuiltinProfile {
 pub const BUILTIN_PROFILES: &[BuiltinProfile] = &[
     BuiltinProfile {
         id: "e590",
-        label: "ThinkPad E590 — B156HAN02_1.icm (#1 match, dist 0.013)",
+        label: "ThinkPad E590 — B156HAN02_1.icm (Default, nearest to 7-unit average)",
         summary: "6736K/γ2.41 -> 6433K/γ2.24 · dE 1.0 · 256 nits · XYZ dist 0.0134",
         xyz_dist: 0.0134,
         bytes: include_bytes!("../assets/profiles/e590_b156han02_1.icm"),
