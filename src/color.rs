@@ -349,21 +349,6 @@ pub fn compose_ramp(base: Option<&GammaRamp>, mode_ramp: &GammaRamp) -> GammaRam
     out
 }
 
-pub fn average_ramps(ramps: &[GammaRamp]) -> Option<GammaRamp> {
-    if ramps.is_empty() {
-        return None;
-    }
-    let n = ramps.len() as f64;
-    let mut out = [[0u16; 256]; 3];
-    for ch in 0..3 {
-        for i in 0..256 {
-            let sum: f64 = ramps.iter().map(|r| r[ch][i] as f64).sum();
-            out[ch][i] = (sum / n).round().clamp(0.0, 65535.0) as u16;
-        }
-    }
-    Some(out)
-}
-
 pub fn lerp_ramp(a: &GammaRamp, b: &GammaRamp, t: f32) -> GammaRamp {
     let t = t.clamp(0.0, 1.0);
     let mut out = [[0u16; 256]; 3];
@@ -918,8 +903,8 @@ mod tests {
     }
 
     #[test]
-    fn all_7_builtin_profiles_parse_and_average_is_monotonic() {
-        let mut ramps = Vec::new();
+    fn remaining_builtin_profiles_parse_and_are_monotonic() {
+        assert_eq!(crate::icc::BUILTIN_PROFILES.len(), 2);
         for prof in crate::icc::BUILTIN_PROFILES {
             let r = crate::icc::parse_icc_vcgt(prof.bytes)
                 .unwrap_or_else(|| panic!("failed to parse vcgt for {}", prof.id));
@@ -928,11 +913,6 @@ mod tests {
                     assert!(r[ch][i] >= r[ch][i - 1], "non-monotonic {}", prof.id);
                 }
             }
-            ramps.push(r);
         }
-        let avg = average_ramps(&ramps).expect("avg");
-        assert!((avg[0][255] as f32 / 65535.0 - 0.990).abs() < 0.01);
-        assert!((avg[1][255] as f32 / 65535.0 - 0.976).abs() < 0.01);
-        assert!((avg[2][255] as f32 / 65535.0 - 0.950).abs() < 0.01);
     }
 }

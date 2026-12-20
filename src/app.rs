@@ -19,7 +19,8 @@ use crate::display::{
 use crate::edid::{srgb_primaries, SystemInfo};
 use crate::icc::{
     build_icc_profile, install_icc_profile, load_builtin_vcgt, parse_icc_description,
-    parse_icc_vcgt, save_icc_profile, AVG7_PROFILE_ID, AVG7_PROFILE_LABEL, BUILTIN_PROFILES,
+    parse_icc_vcgt, save_icc_profile, BUILTIN_PROFILES, MY_TUNING_PROFILE_ID,
+    MY_TUNING_PROFILE_LABEL,
 };
 use crate::preview::{build_app_icon_rgba, render_preview_image};
 use crate::ui::icons::{
@@ -812,38 +813,36 @@ impl SplendidApp {
                     p.on_surface,
                 ));
                 ui.add_space(4.0);
-                // Profile selector (all 7 measured X-Rite i1Pro 2 B156HAN02.1 units + 7-Unit Average!)
+                // Profile selector: My Tuning (Default), ThinkPad E590, IdeaPad 5
                 let panel = self.current_panel.clone();
                 if panel.is_b156han02_1() {
                     let prev_id = self.config.builtin_profile_id.clone();
                     let prev_custom = self.config.custom_icm_path.clone();
                     let selected_txt = if self.config.custom_icm_path.is_some() {
                         self.measured_label.clone()
-                    } else if self.config.builtin_profile_id == AVG7_PROFILE_ID {
-                        AVG7_PROFILE_LABEL.to_string()
                     } else {
                         BUILTIN_PROFILES
                             .iter()
                             .find(|pr| pr.id == self.config.builtin_profile_id)
-                            .unwrap_or(&BUILTIN_PROFILES[0])
-                            .label
+                            .map(|pr| pr.label)
+                            .unwrap_or(MY_TUNING_PROFILE_LABEL)
                             .to_string()
                     };
                     egui::ComboBox::from_id_salt("builtin_profile_combo")
                         .selected_text(selected_txt)
                         .width((ui.available_width() - 8.0).max(200.0))
                         .show_ui(ui, |ui| {
+                            let is_my_tuning = self.config.custom_icm_path.is_none()
+                                && !BUILTIN_PROFILES
+                                    .iter()
+                                    .any(|pr| pr.id == self.config.builtin_profile_id);
                             if ui
-                                .selectable_label(
-                                    self.config.custom_icm_path.is_none()
-                                        && self.config.builtin_profile_id == AVG7_PROFILE_ID,
-                                    AVG7_PROFILE_LABEL,
-                                )
+                                .selectable_label(is_my_tuning, MY_TUNING_PROFILE_LABEL)
                                 .clicked()
                             {
                                 self.config.custom_icm_path = None;
                                 self.config.custom_icm_hwid = None;
-                                self.config.builtin_profile_id = AVG7_PROFILE_ID.to_string();
+                                self.config.builtin_profile_id = MY_TUNING_PROFILE_ID.to_string();
                             }
                             for pr in BUILTIN_PROFILES {
                                 if ui

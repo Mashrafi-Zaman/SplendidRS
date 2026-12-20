@@ -1,6 +1,6 @@
 use std::path::Path;
 
-use crate::color::{average_ramps, build_gamma_ramp, ColorParams, GammaRamp};
+use crate::color::{build_gamma_ramp, ColorParams, GammaRamp};
 use crate::edid::{Chromaticity, PanelInfo};
 
 /// Embedded real X-Rite i1Pro 2 spectrophotometer-measured profile (#1 match to AUO76A8).
@@ -14,57 +14,21 @@ pub struct BuiltinProfile {
     pub bytes: &'static [u8],
 }
 
-/// All 7 real X-Rite i1Pro 2 measured `B156HAN02.1` profiles from Notebookcheck,
-/// ordered by Euclidean D50-XYZ primary distance against `AUO76A8` EDID.
+/// Measured `B156HAN02.1` profiles kept from Notebookcheck.
 pub const BUILTIN_PROFILES: &[BuiltinProfile] = &[
     BuiltinProfile {
         id: "e590",
-        label: "ThinkPad E590 — B156HAN02_1.icm (Default, nearest to 7-unit average)",
+        label: "ThinkPad E590 (measured)",
         summary: "6736K/γ2.41 -> 6433K/γ2.24 · dE 1.0 · 256 nits · XYZ dist 0.0134",
         xyz_dist: 0.0134,
         bytes: include_bytes!("../assets/profiles/e590_b156han02_1.icm"),
     },
     BuiltinProfile {
-        id: "e15_gen2",
-        label: "ThinkPad E15 Gen 2 — B156HAN02_1_02.icm (dist 0.030)",
-        summary: "7277K/γ2.48 -> 6498K/γ2.24 · dE 0.9 · 219 nits · XYZ dist 0.0295",
-        xyz_dist: 0.0295,
-        bytes: include_bytes!("../assets/profiles/e15_gen2_b156han02_1.icm"),
-    },
-    BuiltinProfile {
         id: "ideapad5",
-        label: "IdeaPad 5 15IIL05 — B156HAN02_1 (dist 0.031)",
+        label: "IdeaPad 5 (measured)",
         summary: "6262K/γ2.74 -> 6545K/γ2.44 · dE 0.74 · 307 nits · XYZ dist 0.0314",
         xyz_dist: 0.0314,
         bytes: include_bytes!("../assets/profiles/ideapad5_b156han02_1.icm"),
-    },
-    BuiltinProfile {
-        id: "gf63_9sc",
-        label: "MSI GF63 Thin 9SC — GF63.icm (AUO21ED, dist 0.034)",
-        summary: "6158K/γ2.53 -> 6517K/γ2.39 · dE 0.78 · 252 nits · XYZ dist 0.0336",
-        xyz_dist: 0.0336,
-        bytes: include_bytes!("../assets/profiles/gf63_9sc_b156han02_1.icm"),
-    },
-    BuiltinProfile {
-        id: "l15",
-        label: "ThinkPad L15 — B156HAN02_1_03.icm (dist 0.040)",
-        summary: "6838K/γ2.32 -> 6465K/γ2.23 · dE 0.9 · 208 nits · XYZ dist 0.0401",
-        xyz_dist: 0.0401,
-        bytes: include_bytes!("../assets/profiles/l15_b156han02_1.icm"),
-    },
-    BuiltinProfile {
-        id: "gf63_8rc",
-        label: "MSI GF63 8RC — B156HAN02_1 (AUO21ED, dist 0.044)",
-        summary: "7192K/γ2.43 -> 6432K/γ2.20 · dE 0.9 · 238 nits · XYZ dist 0.0438",
-        xyz_dist: 0.0438,
-        bytes: include_bytes!("../assets/profiles/gf63_8rc_b156han02_1.icm"),
-    },
-    BuiltinProfile {
-        id: "t15_gen2",
-        label: "ThinkPad T15 Gen 2 — B156HAN02_1_04.icm (dist 0.062)",
-        summary: "6732K/γ2.26 -> 6574K/γ2.21 · dE 0.8 · 296 nits · XYZ dist 0.0623",
-        xyz_dist: 0.0623,
-        bytes: include_bytes!("../assets/profiles/t15_gen2_b156han02_1.icm"),
     },
 ];
 
@@ -72,42 +36,31 @@ pub const MY_TUNING_PROFILE_ID: &str = "my_tuning";
 pub const MY_TUNING_PROFILE_LABEL: &str = "My Tuning (Default)";
 pub const MY_TUNING_PROFILE_SUMMARY: &str = "Gamma 1.15, contrast -0.10, no measured profile";
 
-pub const AVG7_PROFILE_ID: &str = "avg7";
-pub const AVG7_PROFILE_LABEL: &str = "7-Unit B156HAN02.1 Average (Balanced Ensemble)";
-pub const AVG7_PROFILE_SUMMARY: &str =
-    "Mean of 7 X-Rite i1Pro 2 units · removes single-panel warm/cool bias";
+fn my_tuning_ramp() -> GammaRamp {
+    let params = ColorParams {
+        cct_kelvin: 6500.0,
+        gamma: 1.15,
+        contrast: -0.10,
+        brightness: 0.0,
+        rgb_gain: [1.0, 1.0, 1.0],
+        saturation: 1.0,
+        black_anchor: 0.0,
+    };
+    build_gamma_ramp(&params)
+}
 
 pub fn load_builtin_vcgt(profile_id: &str) -> Option<(GammaRamp, &'static str, &'static str)> {
-    if profile_id == MY_TUNING_PROFILE_ID {
-        let params = ColorParams {
-            cct_kelvin: 6500.0,
-            gamma: 1.15,
-            contrast: -0.10,
-            brightness: 0.0,
-            rgb_gain: [1.0, 1.0, 1.0],
-            saturation: 1.0,
-            black_anchor: 0.0,
-        };
-        return Some((
-            build_gamma_ramp(&params),
-            MY_TUNING_PROFILE_LABEL,
-            MY_TUNING_PROFILE_SUMMARY,
-        ));
+    if profile_id != MY_TUNING_PROFILE_ID {
+        if let Some(prof) = BUILTIN_PROFILES.iter().find(|p| p.id == profile_id) {
+            let ramp = parse_icc_vcgt(prof.bytes)?;
+            return Some((ramp, prof.label, prof.summary));
+        }
     }
-    if profile_id == AVG7_PROFILE_ID {
-        let ramps: Vec<GammaRamp> = BUILTIN_PROFILES
-            .iter()
-            .filter_map(|p| parse_icc_vcgt(p.bytes))
-            .collect();
-        let avg = average_ramps(&ramps)?;
-        return Some((avg, AVG7_PROFILE_LABEL, AVG7_PROFILE_SUMMARY));
-    }
-    let prof = BUILTIN_PROFILES
-        .iter()
-        .find(|p| p.id == profile_id)
-        .unwrap_or(&BUILTIN_PROFILES[0]);
-    let ramp = parse_icc_vcgt(prof.bytes)?;
-    Some((ramp, prof.label, prof.summary))
+    Some((
+        my_tuning_ramp(),
+        MY_TUNING_PROFILE_LABEL,
+        MY_TUNING_PROFILE_SUMMARY,
+    ))
 }
 
 /// Parses a `vcgt` (Video Card Gamma Table) tag from an ICC/ICM profile into a 256x3 u16 ramp.
@@ -593,5 +546,15 @@ mod tests {
             (v243 - 0.941).abs() < 0.003,
             "index 243 was {v243:.4}, expected ~0.941"
         );
+    }
+
+    #[test]
+    fn removed_or_unknown_profile_falls_back_to_my_tuning() {
+        let (expected, _, _) = load_builtin_vcgt(MY_TUNING_PROFILE_ID).unwrap();
+        for id in ["avg7", "e15_gen2", "gf63_9sc", "l15", "gf63_8rc", "t15_gen2", "does_not_exist"] {
+            let (ramp, label, _) = load_builtin_vcgt(id).unwrap();
+            assert_eq!(label, MY_TUNING_PROFILE_LABEL, "id {id}");
+            assert_eq!(ramp, expected, "id {id}");
+        }
     }
 }
