@@ -423,6 +423,33 @@ pub fn lerp_matrix(a: &ColorMatrix, b: &ColorMatrix, t: f32) -> ColorMatrix {
     out
 }
 
+/// Pure matrix selector for the A/B preview:
+/// - Inverse mode: active matrix when `mag_active`, else `IDENTITY_MATRIX`.
+/// - Simulated mode: `IDENTITY_MATRIX` when `mag_active` (already applied globally);
+///   `build_color_matrix(params, true)` when inactive, available, and `use_color_matrix` is on;
+///   else `IDENTITY_MATRIX`.
+pub fn choose_preview_matrix(
+    inverse_mode: bool,
+    mag_active: bool,
+    mag_available: bool,
+    use_color_matrix: bool,
+    params: &ColorParams,
+) -> ColorMatrix {
+    if inverse_mode {
+        if mag_active {
+            build_color_matrix(params, true)
+        } else {
+            IDENTITY_MATRIX
+        }
+    } else if mag_active {
+        IDENTITY_MATRIX
+    } else if mag_available && use_color_matrix {
+        build_color_matrix(params, true)
+    } else {
+        IDENTITY_MATRIX
+    }
+}
+
 /// Apply a gamma ramp + saturation matrix to an RGB color [0..1] for the in-app Before/After preview
 pub fn preview_transform(rgb: [f32; 3], ramp: &GammaRamp, matrix: &ColorMatrix) -> [f32; 3] {
     let r0 = rgb[0].clamp(0.0, 1.0);
@@ -740,6 +767,26 @@ mod tests {
         }
         let mid = invert_ramp_channel(&flat, 32768.0 / 65535.0);
         assert!(mid.is_finite() && mid > 0.2 && mid < 0.8, "flat mid={mid}");
+    }
+
+    #[test]
+    fn choose_preview_matrix_covers_all_cases() {
+        let vivid = ColorParams {
+            saturation: 1.36,
+            ..ColorParams::default()
+        };
+        let expected = build_color_matrix(&vivid, true);
+
+        // Inverse mode
+        assert_eq!(choose_preview_matrix(true, true, true, true, &vivid), expected);
+        assert_eq!(choose_preview_matrix(true, false, true, true, &vivid), IDENTITY_MATRIX);
+        assert_eq!(choose_preview_matrix(true, false, false, false, &vivid), IDENTITY_MATRIX);
+
+        // Simulated mode
+        assert_eq!(choose_preview_matrix(false, true, true, true, &vivid), IDENTITY_MATRIX);
+        assert_eq!(choose_preview_matrix(false, false, true, true, &vivid), expected);
+        assert_eq!(choose_preview_matrix(false, false, true, false, &vivid), IDENTITY_MATRIX);
+        assert_eq!(choose_preview_matrix(false, false, false, true, &vivid), IDENTITY_MATRIX);
     }
 
     #[test]

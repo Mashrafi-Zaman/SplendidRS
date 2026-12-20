@@ -6,9 +6,9 @@ use eframe::egui::{
 };
 
 use crate::color::{
-    build_color_matrix, build_gamma_ramp, compose_ramp, effective_params,
+    build_color_matrix, build_gamma_ramp, choose_preview_matrix, compose_ramp, effective_params,
     eye_care_blue_reduction_pct, eye_care_kelvin, lerp_matrix, lerp_ramp, ColorMatrix,
-    ColorParams, GammaRamp, SplendidMode, IDENTITY_MATRIX,
+    ColorParams, GammaRamp, SplendidMode,
 };
 use crate::config::{custom_icm_applies_to, save_config, AppConfig};
 use crate::display::{
@@ -333,6 +333,7 @@ impl SplendidApp {
                 self.backend.record_last_applied(&dev, &tr.to_ramp);
             }
             self.transition = None;
+            self.preview_dirty = true;
             self.last_reapply = Instant::now();
         } else {
             ctx.request_repaint_after(Duration::from_millis(16));
@@ -340,7 +341,10 @@ impl SplendidApp {
     }
 
     fn preview_uses_inverse(&self) -> bool {
-        if self.bypassed || !self.status.gamma_ok || self.transition.is_some() {
+        if self.transition.is_some() && self.preview_tex.is_some() {
+            return self.preview_inverse_last;
+        }
+        if self.bypassed || !self.status.gamma_ok {
             return false;
         }
         window_display_name()
@@ -349,6 +353,10 @@ impl SplendidApp {
     }
 
     fn ensure_preview_texture(&mut self, ctx: &egui::Context, inverse_mode: bool) {
+        // Hold previous preview image while a transition runs; re-render once it settles.
+        if self.transition.is_some() && self.preview_tex.is_some() {
+            return;
+        }
         let mag_active = self.backend.mag_active();
         if inverse_mode != self.preview_inverse_last || mag_active != self.preview_mag_last {
             self.preview_dirty = true;
@@ -358,11 +366,13 @@ impl SplendidApp {
         }
         let params = self.active_params();
         let ramp = compose_ramp(self.active_vcgt(), &build_gamma_ramp(&params));
-        let matrix = if mag_active {
-            build_color_matrix(&params, self.config.use_color_matrix)
-        } else {
-            IDENTITY_MATRIX
-        };
+        let matrix = choose_preview_matrix(
+            inverse_mode,
+            mag_active,
+            self.backend.mag_available(),
+            self.config.use_color_matrix,
+            &params,
+        );
         let img = render_preview_image(
             560,
             168,
