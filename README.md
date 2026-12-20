@@ -1,55 +1,108 @@
-# SplendidRS v2.0.3
+# SplendidRS
 
-A **Material 3 Expressive** Rust remake of **ASUS Splendid (`3.22.0005`)**, designed to match **LiteCleaner** and **nacodex-rust** identically (embedded Roboto fonts, exact Dark & Light palettes with `#4F8CFF` / `#1D4ED8` accent, vertical sliding Light/Dark/System theme toggle, morphing pills, chunky sliders, animated switches, floating pill toasts, **no system tray**), tailored for **ASUS ROG Strix GL553VD** with **AUO `B156HAN02.1` (`AUO76A8`)**.
+A native Windows remake of **ASUS Splendid** built in Rust (`eframe` / `egui`) with a **Material 3 Expressive** interface — tailored for the **ASUS ROG Strix GL553VD** with an **AUO `B156HAN02.1` (`AUO76A8`)** panel, and safe to use alongside external monitors.
 
-## Deliverables
+No system tray icon, no resident background process, and no startup app entry.
 
-- **Standalone executable:** `dist\SplendidRS.exe` (6.92 MB / 7,255,552 bytes, embedded multi-size `.ico`, PerMonitorV2 DPI-aware manifest, no UAC prompt)
-- **Installer:** `dist\setup.exe` (4.37 MB / 4,585,373 bytes, Inno Setup 6 modern wizard, Start Menu + optional Desktop shortcut, registers the `SplendidRS` scheduled task via a single elevated prompt, removes legacy `HKCU\...\Run\SplendidRS` and `SplendidRS Wake` task, and on uninstall—only after confirmation, before deleting files—stops the app, runs `--reset`, and removes the scheduled task)
-- **Embedded measured profiles (`assets\profiles\`):** 7 real X-Rite i1Pro 2 `B156HAN02.1` profiles from Notebookcheck plus a computed **7-Unit Average**:
-  - `e590_b156han02_1.icm` — ThinkPad E590 *(Default, nearest to 7-unit average)*
-  - `e15_gen2_b156han02_1.icm` — ThinkPad E15 Gen 2
-  - `ideapad5_b156han02_1.icm` — IdeaPad 5 15IIL05
-  - `gf63_9sc_b156han02_1.icm` — MSI GF63 Thin 9SC (`AUO21ED`)
-  - `l15_b156han02_1.icm` — ThinkPad L15
-  - `gf63_8rc_b156han02_1.icm` — MSI GF63 8RC (`AUO21ED`)
-  - `t15_gen2_b156han02_1.icm` — ThinkPad T15 Gen 2
-- **Exported panel-key ICM:** `GL553VD_8086_AF0676A8.icm`
+## Download & Install
 
-## Features & Behavior
+Grab the latest release from [GitHub Releases](https://github.com/Mashrafi-Zaman/SplendidRS/releases/latest):
 
-- **Exact Material 3 Expressive UI** matching `LiteCleaner` and `nacodex-rust`:
-  - Roboto Regular / Medium / Bold + Consolas monospace
-  - Dark & Light palettes + animated vertical **Light / Dark / System** pill switcher (reads Windows `AppsUseLightTheme` and syncs native DWM titlebar)
-  - Left navigation rail: **Display**, **Panel & ICM**, **Settings**
-  - Morphing mode cards, `m3_segmented_pill`, `m3_switch`, `m3_chunky_slider`, floating `ToastManager` pills
-- **No system tray & full persistence:**
-  - All settings save **atomically** (sibling temp file + `sync_all()` + `MoveFileExW`) to `%APPDATA%\SplendidRS\config.json`, alongside a `%APPDATA%\SplendidRS\config.backup.json` copy of the last valid config. If `config.json` is unreadable or damaged, it is renamed to `config.bad.json` and the backup is loaded (falling back to defaults only if the backup also fails).
-  - Config fields include `correction_enabled` and `auto_restore` (both defaulting to `true`, including for older configs) and `custom_icm_hwid` scoping custom `.icm` imports to the display they were imported for (legacy `"Srgb"` migrates to `Normal`, and legacy custom ICM configs without `custom_icm_hwid` apply only to `B156HAN02.1`).
-  - While dragging a slider, the display updates live while `config.json` and `ramp_state.json` are written ~300 ms after the last change (and always flushed before closing).
-  - **Reset to Linear Bypass** and **Quit & Restore Original** set `correction_enabled = false` and save; any mode/setting change, clicking the already-selected mode card while bypassed, or **Re-apply** sets it back to `true`. Launching with `correction_enabled = false` starts bypassed without touching the display.
-  - Per-display true original and last-applied gamma ramps persist atomically in `%APPDATA%\SplendidRS\ramp_state.json`, so **Restore Original** never restores SplendidRS's own curve on reopen.
-  - Closing the window exits cleanly **and keeps your gamma LUT active** (flushing any in-progress transition and pending saves first). If `restore_on_exit` is enabled or you click **Quit & Restore Original**, transitions cancel and the true original ramp is restored.
-  - **Scheduled-task persistence (no tray, no resident process, no HKCU Run entry):** The installer creates a `SplendidRS` scheduled task (`S-1-5-32-545`, `LeastPrivilege`, allowed on battery, `IgnoreNew`, `PT2M`) running `"<app>\SplendidRS.exe" --restore` at logon (+10 s), on `Microsoft-Windows-Power-Troubleshooter` EventID 1 wake (+5 s, `<Subscription>` before `<Delay>`), and on session unlock (+2 s). `--restore` exits silently if `correction_enabled` or `auto_restore` is false, `restore_on_exit` is true, or the GUI is already open (checked via `OpenMutexW` without creating the mutex, before the first apply and after the 15 s wait); otherwise it applies immediately, waits 15 seconds, reloads `config.json`, re-checks the flags, GUI mutex, and that the selected display hasn't changed, and applies again using a single `DisplayBackend` instance. `--apply` remains available as an immediate manual command.
-  - If task creation fails or UAC is declined during setup, the installer shows a clear message and finishes installing. In **Settings**, **"Restore colours after sign-in, sleep and unlock"** toggles `auto_restore` without admin rights; at launch the app queries the task silently (`CREATE_NO_WINDOW`) and warns if it is missing or points to another copy, and deletes any leftover legacy `HKCU\...\Run\SplendidRS` value.
-  - Sleep/wake guard also runs every 30 seconds while the GUI is open and not bypassed (scheduled via `ctx.request_repaint_after`).
-  - Only one GUI instance can run at a time (a second launch focuses the existing window and exits), while CLI commands (`--version`, `--info`, `--dump-icm`, `--reset`, `--apply`, `--restore`) continue to work with the GUI open.
-  - *Note:* Windows clears the Magnification API (`MagSetFullscreenColorEffect`) saturation matrix when its owning process closes; gamma LUT, color temperature, Eye Care, and measured calibration stay active.
-- **Per-display panel resolution & hot-plug detection:** Both the GUI and CLI (`--info`, `--apply`, `--reset`, `--dump-icm`, `--restore`) resolve the `PanelInfo` for the selected `device_name`. Built-in `B156HAN02.1` profiles only apply when the selected display matches `B156HAN02.1`; other or unidentified displays receive a neutral baseline. Switching displays restores the previous display's original ramp. While open, the GUI checks the display list roughly every 3 seconds and when opening **Settings**; on change, it re-detects EDID panels, captures newly connected displays' original ramps without re-evaluating already tracked originals, and temporarily falls back to the primary display if the saved display is unplugged (preserving `selected_display` in `config.json`).
-- **4 Core Splendid Modes + 5 GL553VD GameVisual Presets:**
-  - **Normal** — Built-in real X-Rite i1Pro 2 `vcgt` curve (`e590` default, nearest to 7-unit average), 7-Unit Average, 6 other units, or custom `.icm` import (no synthetic white-point or S-curve layered on top).
-  - **Eye Care** — 5-level blue-light filter (`5800K` to `3950K` via Planckian CCT curve; actual blue-channel reduction displayed on badge).
-  - **Vivid** — Intensity slider + optional true Rec.709 saturation matrix (correct row-vector `in * M` layout preserving white/gray neutrality while open).
-  - **Manual** — Warm/Cool color temp (`3800K–9500K`, fixed green constant above `6600K`) + expandable Gamma, Contrast, Brightness (`brightness * (1.0 - s_val)` so white never clips), Saturation, R/G/B gains.
-  - **GameVisual Extra** — `Scenery`, `Racing`, `Cinema`, `RTS / RPG`, `FPS` (redundant `sRGB` button removed; saved `"Srgb"` migrates to `Normal`). `Scenery`, `Racing`, and `RTS / RPG` preserve pure black (`0 -> 0`); `FPS` keeps its intentional `0.045` black lift without clipping highlights before input `255`.
-- **Accurate A/B Preview:** When correction is active on the display hosting the window, **After** is the raw source and **Before** applies the inverse active ramp (and inverse active matrix when Magnification is active) clamped to `0..1`. During a mode transition, the previous preview image and label are held until the transition settles so the label never flashes. In simulated mode (when bypassed, apply failed, or on another display), it uses the identity matrix if Magnification is already active, or the simulated color matrix when Magnification is unavailable/inactive and `use_color_matrix` is enabled.
-- **ICM Export & Install:** Export, **Install in Windows**, and `--dump-icm` always use **Normal** calibration and are labelled `"Normal"`. Installing registers the profile in Windows without assigning it; assign it manually in Color Management (`colorcpl.exe`).
+| File | Description |
+| :--- | :--- |
+| **`setup.exe`** | Recommended Windows 10/11 (x64) installer (4.37 MB). Adds Start Menu / optional Desktop shortcuts and registers the `SplendidRS` scheduled task for automatic colour restore after sign-in, sleep/wake, and session unlock. |
+| **`SplendidRS.exe`** | Standalone portable executable (6.92 MB). Run directly with no installation required (automatic restore after sign-in, sleep/wake, and unlock requires `setup.exe`). |
+
+When running `setup.exe`, click **Yes** on the administrator (UAC) prompt to enable automatic restore. If you decline it, SplendidRS still installs and runs normally without the scheduled task.
+
+## Features
+
+### Display Modes & GameVisual Presets
+- **Normal** — Applies a real X-Rite i1Pro 2 measured `vcgt` calibration curve (`ThinkPad E590` default, nearest to the 7-unit average), the computed **7-Unit Average**, any of 6 other measured units, or your own custom `.icm` file.
+- **Eye Care** — 5-level blue-light filter (`5800K` down to `3950K` via Planckian CCT curve) with live blue-channel reduction readout.
+- **Vivid** — Adjustable intensity slider with optional Rec.709 saturation matrix (Magnification API) that preserves white and neutral greys.
+- **Manual** — Colour temperature (`3800K–9500K`), plus expandable Gamma, Contrast, Brightness (fades cleanly to zero at white to prevent highlight clipping), Saturation, and per-channel R/G/B gains.
+- **GameVisual Extra (GL553VD)** — `Scenery`, `Racing`, `Cinema`, `RTS / RPG`, and `FPS` presets. `Scenery`, `Racing`, and `RTS / RPG` preserve true black (`0 -> 0`); `FPS` includes a subtle shadow lift (`0.045`) without clipping highlights before `255`.
+
+### Embedded Measured `B156HAN02.1` Profiles
+Includes 7 X-Rite i1Pro 2 measured `.icm` profiles from Notebookcheck (`assets\profiles\`) plus a computed **7-Unit Average**:
+
+| Profile | File | Measured Summary |
+| :--- | :--- | :--- |
+| ThinkPad E590 *(Default)* | `e590_b156han02_1.icm` | `6736K/γ2.41 -> 6433K/γ2.24 · dE 1.0 · 256 nits · XYZ dist 0.0134` |
+| ThinkPad E15 Gen 2 | `e15_gen2_b156han02_1.icm` | `7277K/γ2.48 -> 6498K/γ2.24 · dE 0.9 · 219 nits · XYZ dist 0.0295` |
+| IdeaPad 5 15IIL05 | `ideapad5_b156han02_1.icm` | `6262K/γ2.74 -> 6545K/γ2.44 · dE 0.74 · 307 nits · XYZ dist 0.0314` |
+| MSI GF63 Thin 9SC (`AUO21ED`) | `gf63_9sc_b156han02_1.icm` | `6158K/γ2.53 -> 6517K/γ2.39 · dE 0.78 · 252 nits · XYZ dist 0.0336` |
+| ThinkPad L15 | `l15_b156han02_1.icm` | `6838K/γ2.32 -> 6465K/γ2.23 · dE 0.9 · 208 nits · XYZ dist 0.0401` |
+| MSI GF63 8RC (`AUO21ED`) | `gf63_8rc_b156han02_1.icm` | `7192K/γ2.43 -> 6432K/γ2.20 · dE 0.9 · 238 nits · XYZ dist 0.0438` |
+| ThinkPad T15 Gen 2 | `t15_gen2_b156han02_1.icm` | `6732K/γ2.26 -> 6574K/γ2.21 · dE 0.8 · 296 nits · XYZ dist 0.0623` |
+| 7-Unit Average | *(computed)* | Mean of all 7 units to reduce single-panel warm/cool bias |
+
+Also includes the exported panel-key ICM file `GL553VD_8086_AF0676A8.icm`.
+
+### Live A/B Preview
+- Draggable split-screen comparison right inside the **Display Modes** view.
+- When correction is active on the display hosting the window, **After** shows the raw source (corrected by hardware) and **Before** inverts the active gamma ramp and active colour matrix.
+- Holds the previous preview image and label during mode transitions to prevent flickering.
+- Falls back to a simulated preview when bypassed, when applying fails, or when the window is on another display.
+
+### Multi-Display EDID & Hot-Plug Support
+- Resolves panel EDID metadata directly for the selected display (`EnumDisplayDevicesW`).
+- Built-in `B156HAN02.1` profiles apply **only** to matching `B156HAN02.1` panels; other or unidentified displays get a neutral baseline.
+- Custom imported `.icm` profiles are scoped to the hardware ID of the display they were imported for (`custom_icm_hwid`).
+- Switching displays automatically restores the previous display's original ramp.
+- Periodically detects newly connected or unplugged monitors (every ~3 s and when opening **Settings**), re-reads EDID, captures new displays' original ramps without overwriting tracked originals, and temporarily falls back to primary if the saved display is unplugged while preserving your saved selection.
+
+### Panel Info & ICM Tools
+- Live EDID readout (resolution, refresh rate, bit depth, chromaticity primaries, sRGB coverage/area, native CCT, and ASUS Splendid ICM key) plus a CIE 1931 gamut chart.
+- Export or install **Normal** calibration as a Windows `.icm` profile. Installing registers the profile without assigning it automatically (assign it in Windows Color Management / `colorcpl.exe`).
+
+### Persistence Without a Tray or Background App
+- Closing the window exits immediately while **keeping your gamma LUT active** (any in-progress transition and pending saves are flushed first).
+- Optionally enable **Restore original on exit**, or click **Reset to Linear Bypass** / **Quit & Restore Original** (which also disables auto-restore until you turn a mode back on or click the active mode card while bypassed).
+- The installer registers a `SplendidRS` scheduled task (`LeastPrivilege`, allowed on battery, `IgnoreNew`, `PT2M`) running `SplendidRS.exe --restore` on:
+  - Logon (+10 s delay)
+  - Wake from sleep — `Microsoft-Windows-Power-Troubleshooter` Event ID `1` (+5 s delay)
+  - Session unlock (+2 s delay)
+- `--restore` exits silently if correction is off, auto-restore is disabled, restore-on-exit is on, or the GUI is already open (`OpenMutexW` check). Otherwise it applies immediately, waits 15 s (for drivers that reset LUTs late), re-checks config/GUI/display, and applies again.
+- In **Settings**, toggle **"Restore colours after sign-in, sleep and unlock"** without admin rights. The app silently checks the scheduled task at launch and warns if it is missing or points to another copy.
+- Also runs a 30-second sleep/wake guard while the GUI is open and not bypassed.
+
+### Reliability & Interface
+- **Material 3 Expressive UI** — Embedded Roboto Regular/Medium/Bold + Consolas, matching Dark & Light palettes with `#4F8CFF` / `#1D4ED8` accent, animated vertical **Light / Dark / System** toggle synced with Windows `AppsUseLightTheme` and DWM titlebar, morphing mode cards, chunky sliders, animated switches, and floating pill toasts.
+- **Safe config & ramp persistence** — Per-display original and last-applied ramps persist in `%APPDATA%\SplendidRS\ramp_state.json`, so **Restore Original** never restores SplendidRS's own curve. Both `config.json` and `ramp_state.json` use atomic writes (temp file + `sync_all` + `MoveFileExW`) and a 300 ms save debounce while dragging sliders.
+- **Backup recovery** — Keeps `config.backup.json` of the last valid settings; if `config.json` is damaged, it is preserved as `config.bad.json` and the backup is loaded automatically.
+- **Single GUI instance** — Launching a second GUI window restores and focuses the existing window and exits, while CLI commands continue to work while the GUI is open.
+
+## CLI Options
+
+| Flag | Behavior |
+| :--- | :--- |
+| `--version` | Print `SplendidRS <version>` |
+| `--info` | Print active display, GPU, panel EDID details, and ASUS Splendid ICM key |
+| `--apply` | Immediately apply the saved ramp to the selected display and exit |
+| `--restore` | Scheduled-task restore (checks flags & GUI mutex, applies, waits 15 s, re-checks, reapplies) |
+| `--reset` | Reset the selected display to linear gamma ramp |
+| `--dump-icm [path]` | Export the **Normal** calibration `.icm` profile |
+
+## Known Limitations
+
+- **Saturation matrix on exit:** Windows clears the Magnification API (`MagSetFullscreenColorEffect`) colour matrix when its owning process closes. Gamma LUT calibration, colour temperature, Eye Care, and presets remain active after closing the app; saturation boost applies while the GUI is open.
+- **ICM assignment:** **Install in Windows** registers the `.icm` file in the system colour store without assigning it to the monitor; assign it manually in **Color Management** (`colorcpl.exe`).
+- **Panel matching:** Built-in profiles are measured for `B156HAN02.1` panels only and are never forced onto other monitors.
+
+## Uninstall
+
+Uninstall **SplendidRS** from **Windows Settings → Apps** (or Start Menu). After confirmation and before deleting files, the uninstaller closes any running instance, runs `SplendidRS.exe --reset`, removes the `SplendidRS` scheduled task (and any legacy `SplendidRS Wake` task), and cleans up any legacy `HKCU\...\Run\SplendidRS` value. Cancelling the uninstall leaves everything untouched.
 
 ## Build From Source
+
+Prerequisites: Rust (`x86_64-pc-windows-gnu` toolchain) and Inno Setup 6 (optional, for `setup.exe`).
 
 ```powershell
 $env:RUSTC = "$env:USERPROFILE\.rustup\toolchains\stable-x86_64-pc-windows-gnu\bin\rustc.exe"
 $env:RUSTFLAGS = '-C link-self-contained=yes'
+& "$env:USERPROFILE\.rustup\toolchains\stable-x86_64-pc-windows-gnu\bin\cargo.exe" test --offline
 & "$env:USERPROFILE\.rustup\toolchains\stable-x86_64-pc-windows-gnu\bin\cargo.exe" build --release --offline
 Copy-Item 'target\release\SplendidRS.exe' 'dist\SplendidRS.exe' -Force
 & "$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe" 'installer.iss'
