@@ -107,20 +107,13 @@ pub fn effective_params(
     mode: SplendidMode,
     eye_care_level: u8,
     vivid_intensity: f32,
-    normal_calibrated: bool,
+    _normal_calibrated: bool,
     use_color_matrix: bool,
-    has_measured_vcgt: bool,
+    _has_measured_vcgt: bool,
     manual: &ColorParams,
-    panel: &PanelInfo,
+    _panel: &PanelInfo,
 ) -> ColorParams {
-    let cal_gain = if has_measured_vcgt || !normal_calibrated {
-        [1.0, 1.0, 1.0]
-    } else if panel.is_b156han02_1() {
-        [1.0, 1.0, 1.0]
-    } else {
-        let ratio = (panel.native_cct_k as f32 / 6500.0).clamp(0.85, 1.20);
-        cct_to_rgb_gains(6500.0 / ratio)
-    };
+    let cal_gain = [1.0, 1.0, 1.0];
 
     let cal_gamma = 1.0;
     let cal_black = 0.0;
@@ -604,6 +597,35 @@ mod tests {
         let cct = crate::edid::estimate_cct(&crate::edid::Chromaticity { x: 0.31, y: 0.1858 });
         assert!(cct.is_finite());
         assert_eq!(cct, 6500.0);
+    }
+
+    #[test]
+    fn external_9300k_panel_normal_mode_produces_identity_ramp() {
+        let mut ext = PanelInfo::unknown("\\\\.\\DISPLAY2");
+        ext.hardware_id = "DEL9300".to_string();
+        ext.native_cct_k = 9300.0;
+        let params = effective_params(
+            SplendidMode::Normal,
+            2,
+            0.65,
+            true,
+            true,
+            false,
+            &ColorParams::default(),
+            &ext,
+        );
+        let ramp = build_gamma_ramp(&params);
+        let id = identity_ramp();
+        for ch in 0..3 {
+            for i in 0..256 {
+                assert!(
+                    ramp[ch][i].abs_diff(id[ch][i]) <= 1,
+                    "ch={ch} idx={i} got={} expected={}",
+                    ramp[ch][i],
+                    id[ch][i]
+                );
+            }
+        }
     }
 
     #[test]

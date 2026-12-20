@@ -10,7 +10,7 @@ use crate::color::{
     eye_care_blue_reduction_pct, eye_care_kelvin, lerp_matrix, lerp_ramp, ColorMatrix,
     ColorParams, GammaRamp, SplendidMode,
 };
-use crate::config::{save_config, AppConfig};
+use crate::config::{custom_icm_applies_to, save_config, AppConfig};
 use crate::display::{
     apply_dwm_titlebar_theme, enumerate_displays, is_autostart_enabled, select_display_name,
     set_autostart, ApplyStatus, DisplayBackend, DisplayTarget,
@@ -713,6 +713,7 @@ impl SplendidApp {
                                 .clicked()
                             {
                                 self.config.custom_icm_path = None;
+                                self.config.custom_icm_hwid = None;
                                 self.config.builtin_profile_id = AVG7_PROFILE_ID.to_string();
                             }
                             for pr in BUILTIN_PROFILES {
@@ -725,6 +726,7 @@ impl SplendidApp {
                                     .clicked()
                                 {
                                     self.config.custom_icm_path = None;
+                                    self.config.custom_icm_hwid = None;
                                     self.config.builtin_profile_id = pr.id.to_string();
                                 }
                             }
@@ -1143,6 +1145,7 @@ impl SplendidApp {
                                 .unwrap_or_else(|| "custom.icm".to_string());
                             self.config.custom_icm_path =
                                 Some(path.to_string_lossy().into_owned());
+                            self.config.custom_icm_hwid = Some(panel.hardware_id.clone());
                             self.config.normal_calibrated = true;
                             self.measured_vcgt = Some(vcgt);
                             self.measured_label = format!("Custom: {}", desc.unwrap_or(fname));
@@ -1172,6 +1175,7 @@ impl SplendidApp {
                     .clicked()
             {
                 self.config.custom_icm_path = None;
+                self.config.custom_icm_hwid = None;
                 let (v, l, s) = load_baseline_vcgt(&self.config, &panel);
                 self.measured_vcgt = v;
                 self.measured_label = l;
@@ -1350,6 +1354,8 @@ impl SplendidApp {
                 ))
                 .clicked()
             {
+                self.transition = None;
+                self.bypassed = true;
                 self.backend.restore_all();
                 ui.ctx().send_viewport_cmd(ViewportCommand::Close);
             }
@@ -1366,11 +1372,19 @@ impl eframe::App for SplendidApp {
         }
         self.step_transition(ctx);
 
-        // On close: always save config; only restore original ramp if user explicitly opted in
+        // On close: always save config; flush running transition or restore original.
         if ctx.input(|i| i.viewport().close_requested()) {
             save_config(&self.config);
             if self.config.restore_on_exit {
+                self.transition = None;
+                self.bypassed = true;
                 self.backend.restore_all();
+            } else if let Some(tr) = self.transition.take() {
+                let dev = self.device_name();
+                self.status = self.backend.apply(&dev, &tr.to_ramp, &tr.to_matrix);
+                if self.status.gamma_ok {
+                    self.backend.record_last_applied(&dev, &tr.to_ramp);
+                }
             }
         }
 
@@ -1599,15 +1613,17 @@ fn load_baseline_vcgt(
     cfg: &AppConfig,
     panel: &crate::edid::PanelInfo,
 ) -> (Option<GammaRamp>, String, String) {
-    if let Some(custom) = &cfg.custom_icm_path {
-        if let Ok(bytes) = std::fs::read(custom) {
-            if let Some(vcgt) = parse_icc_vcgt(&bytes) {
-                let desc = parse_icc_description(&bytes).unwrap_or_else(|| custom.clone());
-                return (
-                    Some(vcgt),
-                    format!("Custom ICM: {desc}"),
-                    "User-imported ICC/ICM vcgt table".to_string(),
-                );
+    if custom_icm_applies_to(cfg.custom_icm_hwid.as_deref(), panel) {
+        if let Some(custom) = &cfg.custom_icm_path {
+            if let Ok(bytes) = std::fs::read(custom) {
+                if let Some(vcgt) = parse_icc_vcgt(&bytes) {
+                    let desc = parse_icc_description(&bytes).unwrap_or_else(|| custom.clone());
+                    return (
+                        Some(vcgt),
+                        format!("Custom ICM: {desc}"),
+                        "User-imported ICC/ICM vcgt table".to_string(),
+                    );
+                }
             }
         }
     }

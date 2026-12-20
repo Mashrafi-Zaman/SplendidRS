@@ -15,7 +15,7 @@ use eframe::egui;
 
 use crate::app::SplendidApp;
 use crate::color::{build_color_matrix, build_gamma_ramp, compose_ramp, effective_params};
-use crate::config::load_config;
+use crate::config::{custom_icm_applies_to, load_config};
 use crate::display::{enumerate_displays, select_display_name, DisplayBackend};
 use crate::edid::{detect_system, PanelInfo};
 use crate::icc::{build_icc_profile, load_builtin_vcgt, parse_icc_vcgt, save_icc_profile};
@@ -69,17 +69,21 @@ fn main() -> eframe::Result<()> {
             .cloned()
             .unwrap_or_else(|| PanelInfo::unknown(&dev));
         let base_vcgt = if cfg.normal_calibrated {
-            cfg.custom_icm_path
-                .as_ref()
-                .and_then(|path| std::fs::read(path).ok())
-                .and_then(|b| parse_icc_vcgt(&b))
-                .or_else(|| {
-                    if p.is_b156han02_1() {
-                        load_builtin_vcgt(&cfg.builtin_profile_id).map(|(r, _, _)| r)
-                    } else {
-                        None
-                    }
-                })
+            let custom = if custom_icm_applies_to(cfg.custom_icm_hwid.as_deref(), &p) {
+                cfg.custom_icm_path
+                    .as_ref()
+                    .and_then(|path| std::fs::read(path).ok())
+                    .and_then(|b| parse_icc_vcgt(&b))
+            } else {
+                None
+            };
+            custom.or_else(|| {
+                if p.is_b156han02_1() {
+                    load_builtin_vcgt(&cfg.builtin_profile_id).map(|(r, _, _)| r)
+                } else {
+                    None
+                }
+            })
         } else {
             None
         };
@@ -123,17 +127,21 @@ fn main() -> eframe::Result<()> {
             .cloned()
             .unwrap_or_else(|| PanelInfo::unknown(&dev));
         let base_vcgt = if cfg.normal_calibrated {
-            cfg.custom_icm_path
-                .as_ref()
-                .and_then(|path| std::fs::read(path).ok())
-                .and_then(|b| parse_icc_vcgt(&b))
-                .or_else(|| {
-                    if p.is_b156han02_1() {
-                        load_builtin_vcgt(&cfg.builtin_profile_id).map(|(r, _, _)| r)
-                    } else {
-                        None
-                    }
-                })
+            let custom = if custom_icm_applies_to(cfg.custom_icm_hwid.as_deref(), &p) {
+                cfg.custom_icm_path
+                    .as_ref()
+                    .and_then(|path| std::fs::read(path).ok())
+                    .and_then(|b| parse_icc_vcgt(&b))
+            } else {
+                None
+            };
+            custom.or_else(|| {
+                if p.is_b156han02_1() {
+                    load_builtin_vcgt(&cfg.builtin_profile_id).map(|(r, _, _)| r)
+                } else {
+                    None
+                }
+            })
         } else {
             None
         };

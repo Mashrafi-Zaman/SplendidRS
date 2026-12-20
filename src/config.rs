@@ -40,6 +40,7 @@ pub struct AppConfig {
     #[serde(default = "default_builtin_profile")]
     pub builtin_profile_id: String,
     pub custom_icm_path: Option<String>,
+    pub custom_icm_hwid: Option<String>,
     pub manual: ColorParams,
 }
 
@@ -58,6 +59,7 @@ impl Default for AppConfig {
             selected_display: None,
             builtin_profile_id: default_builtin_profile(),
             custom_icm_path: None,
+            custom_icm_hwid: None,
             manual: ColorParams {
                 cct_kelvin: 6500.0,
                 gamma: 1.0,
@@ -94,5 +96,41 @@ pub fn save_config(cfg: &AppConfig) {
     }
     if let Ok(json) = serde_json::to_string_pretty(cfg) {
         let _ = std::fs::write(path, json);
+    }
+}
+
+/// Returns whether a configured custom ICM belongs to `panel`.
+/// Old configs without `custom_icm_hwid` only apply the custom ICM to B156HAN02.1.
+pub fn custom_icm_applies_to(custom_hwid: Option<&str>, panel: &crate::edid::PanelInfo) -> bool {
+    match custom_hwid {
+        Some(hwid) if !hwid.is_empty() => panel.hardware_id.eq_ignore_ascii_case(hwid),
+        _ => panel.is_b156han02_1(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::edid::PanelInfo;
+
+    #[test]
+    fn old_config_without_custom_icm_hwid_loads_and_scopes_to_b156() {
+        let old_json = r#"{
+            "theme_mode": "Dark",
+            "mode": "Normal",
+            "custom_icm_path": "C:\\profiles\\mine.icm"
+        }"#;
+        let cfg: AppConfig = serde_json::from_str(old_json).expect("old config must load");
+        assert_eq!(cfg.custom_icm_path.as_deref(), Some("C:\\profiles\\mine.icm"));
+        assert!(cfg.custom_icm_hwid.is_none());
+
+        let b156 = PanelInfo::b156han02_1_fallback();
+        let mut ext = PanelInfo::unknown("\\\\.\\DISPLAY2");
+        ext.hardware_id = "DEL40A1".to_string();
+
+        assert!(custom_icm_applies_to(cfg.custom_icm_hwid.as_deref(), &b156));
+        assert!(!custom_icm_applies_to(cfg.custom_icm_hwid.as_deref(), &ext));
+        assert!(custom_icm_applies_to(Some("del40a1"), &ext));
+        assert!(!custom_icm_applies_to(Some("DEL40A1"), &b156));
     }
 }
