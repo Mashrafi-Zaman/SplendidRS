@@ -15,11 +15,56 @@ use eframe::egui;
 
 use crate::app::SplendidApp;
 use crate::color::{build_color_matrix, build_gamma_ramp, compose_ramp, effective_params, SplendidMode};
-use crate::config::{custom_icm_applies_to, load_config};
+use crate::config::{custom_icm_applies_to, load_config, should_auto_restore, AppConfig};
 use crate::display::{enumerate_displays, select_display_name, DisplayBackend};
-use crate::edid::{detect_system, PanelInfo};
+use crate::edid::{detect_system, PanelInfo, SystemInfo};
 use crate::icc::{build_icc_profile, load_builtin_vcgt, parse_icc_vcgt, save_icc_profile};
 use crate::preview::build_app_icon_rgba;
+
+fn compute_ramp_for_display(
+    cfg: &AppConfig,
+    system: &SystemInfo,
+    dev: &str,
+    mode: SplendidMode,
+) -> (PanelInfo, [[u16; 256]; 3], [f32; 25]) {
+    let p = system
+        .panel_for_display(dev)
+        .cloned()
+        .unwrap_or_else(|| PanelInfo::unknown(dev));
+    let base_vcgt = if cfg.normal_calibrated {
+        let custom = if custom_icm_applies_to(cfg.custom_icm_hwid.as_deref(), &p) {
+            cfg.custom_icm_path
+                .as_ref()
+                .and_then(|path| std::fs::read(path).ok())
+                .and_then(|b| parse_icc_vcgt(&b))
+        } else {
+            None
+        };
+        custom.or_else(|| {
+            if p.is_b156han02_1() {
+                load_builtin_vcgt(&cfg.builtin_profile_id).map(|(r, _, _)| r)
+            } else {
+                None
+            }
+        })
+    } else {
+        None
+    };
+    let params = effective_params(
+        mode,
+        cfg.eye_care_level,
+        cfg.vivid_intensity,
+        cfg.normal_calibrated,
+        false,
+        base_vcgt.is_some(),
+        &cfg.manual,
+        &p,
+    );
+    let ramp = compose_ramp(base_vcgt.as_ref(), &build_gamma_ramp(&params));
+    // Skip Magnification API matrix in one-shot commands since Windows clears it on process exit.
+    let mat = build_color_matrix(&params, false);
+    (p, ramp, mat)
+}
 
 fn main() -> eframe::Result<()> {
     let args: Vec<String> = std::env::args().collect();
@@ -122,48 +167,45 @@ fn main() -> eframe::Result<()> {
     if args.iter().any(|a| a == "--apply") {
         let displays = enumerate_displays();
         let dev = select_display_name(cfg.selected_display.as_deref(), &displays);
-        let p = system
-            .panel_for_display(&dev)
-            .cloned()
-            .unwrap_or_else(|| PanelInfo::unknown(&dev));
-        let base_vcgt = if cfg.normal_calibrated {
-            let custom = if custom_icm_applies_to(cfg.custom_icm_hwid.as_deref(), &p) {
-                cfg.custom_icm_path
-                    .as_ref()
-                    .and_then(|path| std::fs::read(path).ok())
-                    .and_then(|b| parse_icc_vcgt(&b))
-            } else {
-                None
-            };
-            custom.or_else(|| {
-                if p.is_b156han02_1() {
-                    load_builtin_vcgt(&cfg.builtin_profile_id).map(|(r, _, _)| r)
-                } else {
-                    None
-                }
-            })
-        } else {
-            None
-        };
-        let params = effective_params(
-            cfg.mode,
-            cfg.eye_care_level,
-            cfg.vivid_intensity,
-            cfg.normal_calibrated,
-            false,
-            base_vcgt.is_some(),
-            &cfg.manual,
-            &p,
-        );
-        let ramp = compose_ramp(base_vcgt.as_ref(), &build_gamma_ramp(&params));
-        // Skip Magnification API matrix in one-shot --apply since Windows clears it on process exit.
-        let mat = build_color_matrix(&params, false);
+        let (_, ramp, mat) = compute_ramp_for_display(&cfg, &system, &dev, cfg.mode);
         let mut backend = DisplayBackend::new(Some(&dev), Some(&ramp));
         let st = backend.apply(&dev, &ramp, &mat);
         if st.gamma_ok {
             backend.record_last_applied(&dev, &ramp);
         }
         println!("{}", st.gamma_msg);
+        return Ok(());
+    }
+
+    if args.iter().any(|a| a == "--restore") {
+        if !should_auto_restore(&cfg) {
+            return Ok(());
+        }
+        let displays = enumerate_displays();
+        let dev = select_display_name(cfg.selected_display.as_deref(), &displays);
+        let (_, ramp, mat) = compute_ramp_for_display(&cfg, &system, &dev, cfg.mode);
+        let mut backend = DisplayBackend::new(Some(&dev), Some(&ramp));
+        let st = backend.apply(&dev, &ramp, &mat);
+        if st.gamma_ok {
+            backend.record_last_applied(&dev, &ramp);
+        }
+
+        // Wait 15 seconds (drivers may reset LUT right after logon/wake/unlock), then reapply.
+        std::thread::sleep(std::time::Duration::from_secs(15));
+        let cfg2 = load_config();
+        if !should_auto_restore(&cfg2) {
+            return Ok(());
+        }
+        let displays2 = enumerate_displays();
+        let dev2 = select_display_name(cfg2.selected_display.as_deref(), &displays2);
+        if !dev2.eq_ignore_ascii_case(&dev) {
+            return Ok(());
+        }
+        let (_, ramp2, mat2) = compute_ramp_for_display(&cfg2, &system, &dev2, cfg2.mode);
+        let st2 = backend.apply(&dev2, &ramp2, &mat2);
+        if st2.gamma_ok {
+            backend.record_last_applied(&dev2, &ramp2);
+        }
         return Ok(());
     }
 

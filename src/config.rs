@@ -119,6 +119,13 @@ pub fn save_config(cfg: &AppConfig) {
     }
 }
 
+/// Pure decision function for `--restore` (scheduled task).
+/// Returns `true` only when correction is enabled, auto-restore is enabled,
+/// and the user has not enabled `restore_on_exit`.
+pub fn should_auto_restore(cfg: &AppConfig) -> bool {
+    cfg.correction_enabled && cfg.auto_restore && !cfg.restore_on_exit
+}
+
 /// Returns whether a configured custom ICM belongs to `panel`.
 /// Old configs without `custom_icm_hwid` only apply the custom ICM to B156HAN02.1.
 pub fn custom_icm_applies_to(custom_hwid: Option<&str>, panel: &crate::edid::PanelInfo) -> bool {
@@ -173,5 +180,22 @@ mod tests {
         assert!(!cfg.smooth_transitions);
         assert!(cfg.correction_enabled);
         assert!(cfg.auto_restore);
+    }
+
+    #[test]
+    fn should_auto_restore_checks_all_three_flags() {
+        let mut cfg = AppConfig::default();
+        assert!(should_auto_restore(&cfg));
+
+        cfg.correction_enabled = false;
+        assert!(!should_auto_restore(&cfg));
+
+        cfg.correction_enabled = true;
+        cfg.auto_restore = false;
+        assert!(!should_auto_restore(&cfg));
+
+        cfg.auto_restore = true;
+        cfg.restore_on_exit = true;
+        assert!(!should_auto_restore(&cfg));
     }
 }
