@@ -77,6 +77,14 @@ pub fn config_path() -> Option<PathBuf> {
     dirs::config_dir().map(|d| d.join("SplendidRS").join("config.json"))
 }
 
+pub fn parse_config(text: &str) -> AppConfig {
+    let mut cfg: AppConfig = serde_json::from_str(text).unwrap_or_default();
+    if cfg.mode == SplendidMode::Srgb {
+        cfg.mode = SplendidMode::Normal;
+    }
+    cfg
+}
+
 pub fn load_config() -> AppConfig {
     let Some(path) = config_path() else {
         return AppConfig::default();
@@ -84,7 +92,7 @@ pub fn load_config() -> AppConfig {
     let Ok(text) = std::fs::read_to_string(&path) else {
         return AppConfig::default();
     };
-    serde_json::from_str(&text).unwrap_or_default()
+    parse_config(&text)
 }
 
 pub fn save_config(cfg: &AppConfig) {
@@ -132,5 +140,24 @@ mod tests {
         assert!(!custom_icm_applies_to(cfg.custom_icm_hwid.as_deref(), &ext));
         assert!(custom_icm_applies_to(Some("del40a1"), &ext));
         assert!(!custom_icm_applies_to(Some("DEL40A1"), &b156));
+    }
+
+    #[test]
+    fn saved_srgb_mode_migrates_to_normal_and_preserves_other_settings() {
+        let old_json = r#"{
+            "theme_mode": "Light",
+            "mode": "Srgb",
+            "eye_care_level": 4,
+            "vivid_intensity": 0.42,
+            "builtin_profile_id": "gf63_9sc",
+            "smooth_transitions": false
+        }"#;
+        let cfg = parse_config(old_json);
+        assert_eq!(cfg.mode, SplendidMode::Normal);
+        assert_eq!(cfg.theme_mode, ThemeMode::Light);
+        assert_eq!(cfg.eye_care_level, 4);
+        assert!((cfg.vivid_intensity - 0.42).abs() < 1e-5);
+        assert_eq!(cfg.builtin_profile_id, "gf63_9sc");
+        assert!(!cfg.smooth_transitions);
     }
 }

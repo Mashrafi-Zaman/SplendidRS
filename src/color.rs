@@ -56,14 +56,13 @@ impl SplendidMode {
         [Self::Normal, Self::EyeCare, Self::Vivid, Self::Manual]
     }
 
-    pub fn gamevisual_modes() -> [Self; 6] {
+    pub fn gamevisual_modes() -> [Self; 5] {
         [
             Self::Scenery,
             Self::Racing,
             Self::Cinema,
             Self::RtsRpg,
             Self::Fps,
-            Self::Srgb,
         ]
     }
 }
