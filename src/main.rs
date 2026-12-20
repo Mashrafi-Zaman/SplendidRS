@@ -1,0 +1,168 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+mod app;
+mod color;
+mod config;
+mod display;
+mod edid;
+mod icc;
+mod preview;
+mod ui;
+
+use std::path::PathBuf;
+
+use eframe::egui;
+
+use crate::app::SplendidApp;
+use crate::color::{build_color_matrix, build_gamma_ramp, compose_ramp, effective_params};
+use crate::config::load_config;
+use crate::display::{enumerate_displays, DisplayBackend};
+use crate::edid::detect_system;
+use crate::icc::{build_icc_profile, load_builtin_vcgt, parse_icc_vcgt, save_icc_profile};
+use crate::preview::build_app_icon_rgba;
+
+fn main() -> eframe::Result<()> {
+    let args: Vec<String> = std::env::args().collect();
+    let system = detect_system();
+    let cfg = load_config();
+
+    if args.iter().any(|a| a == "--version") {
+        println!("SplendidRS {}", env!("CARGO_PKG_VERSION"));
+        return Ok(());
+    }
+
+    if args.iter().any(|a| a == "--info") {
+        let p = system.primary_panel();
+        println!("Laptop: {} {}", system.manufacturer, system.model);
+        println!("GPUs: {}", system.gpus.join(", "));
+        println!("Panel: {} ({})", p.model_name, p.hardware_id);
+        println!(
+            "Resolution: {}x{} @ {:.2} Hz ({}-bit)",
+            p.width_px, p.height_px, p.refresh_hz, p.bit_depth
+        );
+        println!(
+            "Primaries: R({:.4},{:.4}) G({:.4},{:.4}) B({:.4},{:.4}) W({:.4},{:.4})",
+            p.red.x, p.red.y, p.green.x, p.green.y, p.blue.x, p.blue.y, p.white.x, p.white.y
+        );
+        println!(
+            "sRGB: {:.1}% coverage ({:.1}% area), CCT {:.0}K",
+            p.srgb_coverage_pct, p.srgb_area_pct, p.native_cct_k
+        );
+        println!(
+            "ASUS Splendid ICM key: {}",
+            p.splendid_icm_filename(&system.model, "8086")
+        );
+        return Ok(());
+    }
+
+    if let Some(pos) = args.iter().position(|a| a == "--dump-icm") {
+        let p = system.primary_panel();
+        let base_vcgt = if cfg.normal_calibrated {
+            cfg.custom_icm_path
+                .as_ref()
+                .and_then(|path| std::fs::read(path).ok())
+                .and_then(|b| parse_icc_vcgt(&b))
+                .or_else(|| {
+                    if p.is_b156han02_1() {
+                        load_builtin_vcgt(&cfg.builtin_profile_id).map(|(r, _, _)| r)
+                    } else {
+                        None
+                    }
+                })
+        } else {
+            None
+        };
+        let params = effective_params(
+            cfg.mode,
+            cfg.eye_care_level,
+            cfg.vivid_intensity,
+            cfg.normal_calibrated,
+            cfg.use_color_matrix,
+            base_vcgt.is_some(),
+            &cfg.manual,
+            p,
+        );
+        let ramp = compose_ramp(base_vcgt.as_ref(), &build_gamma_ramp(&params));
+        let bytes = build_icc_profile(p, &system.model, cfg.mode.label(), &ramp);
+        let out_path = args
+            .get(pos + 1)
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from(p.splendid_icm_filename(&system.model, "8086")));
+        match save_icc_profile(&out_path, &bytes) {
+            Ok(()) => println!("Wrote {} ({} bytes)", out_path.display(), bytes.len()),
+            Err(e) => eprintln!("Failed to write ICM: {e}"),
+        }
+        return Ok(());
+    }
+
+    if args.iter().any(|a| a == "--reset") {
+        let mut backend = DisplayBackend::new();
+        let displays = enumerate_displays();
+        if let Some(d) = displays.first() {
+            let st = backend.reset_to_linear(&d.device_name);
+            println!("{}", st.gamma_msg);
+        }
+        return Ok(());
+    }
+
+    if args.iter().any(|a| a == "--apply") {
+        let mut backend = DisplayBackend::new();
+        let displays = enumerate_displays();
+        let p = system.primary_panel();
+        let base_vcgt = if cfg.normal_calibrated {
+            cfg.custom_icm_path
+                .as_ref()
+                .and_then(|path| std::fs::read(path).ok())
+                .and_then(|b| parse_icc_vcgt(&b))
+                .or_else(|| {
+                    if p.is_b156han02_1() {
+                        load_builtin_vcgt(&cfg.builtin_profile_id).map(|(r, _, _)| r)
+                    } else {
+                        None
+                    }
+                })
+        } else {
+            None
+        };
+        let params = effective_params(
+            cfg.mode,
+            cfg.eye_care_level,
+            cfg.vivid_intensity,
+            cfg.normal_calibrated,
+            false,
+            base_vcgt.is_some(),
+            &cfg.manual,
+            p,
+        );
+        let ramp = compose_ramp(base_vcgt.as_ref(), &build_gamma_ramp(&params));
+        // Skip Magnification API matrix in one-shot --apply since Windows clears it on process exit.
+        let mat = build_color_matrix(&params, false);
+        if let Some(d) = displays.first() {
+            let st = backend.apply(&d.device_name, &ramp, &mat);
+            println!("{}", st.gamma_msg);
+        }
+        return Ok(());
+    }
+
+    let icon_rgba = build_app_icon_rgba(32);
+
+    let options = eframe::NativeOptions {
+        viewport: egui::ViewportBuilder::default()
+            .with_title("SplendidRS")
+            .with_inner_size([840.0, 640.0])
+            .with_min_inner_size([720.0, 560.0])
+            .with_icon(egui::IconData {
+                rgba: icon_rgba,
+                width: 32,
+                height: 32,
+            }),
+        renderer: eframe::Renderer::Glow,
+        ..Default::default()
+    };
+
+    eframe::run_native(
+        "SplendidRS",
+        options,
+        Box::new(move |cc| Ok(Box::new(SplendidApp::new(cc, cfg, system)))),
+    )
+}
