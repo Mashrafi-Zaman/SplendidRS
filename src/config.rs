@@ -21,6 +21,10 @@ fn default_builtin_profile() -> String {
     "e590".to_string()
 }
 
+fn default_true() -> bool {
+    true
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AppConfig {
@@ -34,6 +38,12 @@ pub struct AppConfig {
     pub use_color_matrix: bool,
     pub smooth_transitions: bool,
     pub apply_on_startup: bool,
+    /// Whether colour correction is currently enabled (persisted across launches).
+    #[serde(default = "default_true")]
+    pub correction_enabled: bool,
+    /// Whether the scheduled task (`--restore`) should reapply colours after sign-in/wake/unlock.
+    #[serde(default = "default_true")]
+    pub auto_restore: bool,
     /// Keep gamma LUT active after closing the app (default: false -> stays active!)
     pub restore_on_exit: bool,
     pub selected_display: Option<String>,
@@ -55,6 +65,8 @@ impl Default for AppConfig {
             use_color_matrix: true,
             smooth_transitions: true,
             apply_on_startup: true,
+            correction_enabled: true,
+            auto_restore: true,
             restore_on_exit: false,
             selected_display: None,
             builtin_profile_id: default_builtin_profile(),
@@ -159,5 +171,7 @@ mod tests {
         assert!((cfg.vivid_intensity - 0.42).abs() < 1e-5);
         assert_eq!(cfg.builtin_profile_id, "gf63_9sc");
         assert!(!cfg.smooth_transitions);
+        assert!(cfg.correction_enabled);
+        assert!(cfg.auto_restore);
     }
 }

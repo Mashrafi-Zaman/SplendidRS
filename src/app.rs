@@ -121,7 +121,8 @@ impl SplendidApp {
         let init_ramp = compose_ramp(base, &build_gamma_ramp(&params));
         let init_matrix = build_color_matrix(&params, config.use_color_matrix);
         let mut backend = DisplayBackend::new(Some(&device), Some(&init_ramp));
-        let status = if config.apply_on_startup {
+        let bypassed = !config.correction_enabled || !config.apply_on_startup;
+        let status = if !bypassed {
             let st = backend.apply(&device, &init_ramp, &init_matrix);
             if st.gamma_ok {
                 backend.record_last_applied(&device, &init_ramp);
@@ -130,13 +131,15 @@ impl SplendidApp {
         } else {
             ApplyStatus {
                 gamma_ok: true,
-                gamma_msg: "Startup apply disabled".to_string(),
+                gamma_msg: if !config.correction_enabled {
+                    "Correction off (saved state)".to_string()
+                } else {
+                    "Startup apply disabled".to_string()
+                },
                 matrix_active: false,
                 matrix_msg: "Color Matrix idle".to_string(),
             }
         };
-
-        let bypassed = !config.apply_on_startup;
         Self {
             config,
             system,
@@ -220,6 +223,7 @@ impl SplendidApp {
 
     fn trigger_apply(&mut self, animate: bool) {
         self.bypassed = false;
+        self.config.correction_enabled = true;
         let params = self.active_params();
         let target_ramp = compose_ramp(self.active_vcgt(), &build_gamma_ramp(&params));
         let target_matrix = build_color_matrix(&params, self.config.use_color_matrix);
@@ -1387,6 +1391,8 @@ impl SplendidApp {
             {
                 self.bypassed = true;
                 self.transition = None;
+                self.config.correction_enabled = false;
+                save_config(&self.config);
                 let dev = self.device_name();
                 self.status = self.backend.reset_to_linear(&dev);
                 self.toasts
@@ -1402,6 +1408,8 @@ impl SplendidApp {
             {
                 self.transition = None;
                 self.bypassed = true;
+                self.config.correction_enabled = false;
+                save_config(&self.config);
                 self.backend.restore_all();
                 ui.ctx().send_viewport_cmd(ViewportCommand::Close);
             }
