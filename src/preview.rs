@@ -1,11 +1,16 @@
 use eframe::egui::ColorImage;
 
-use crate::color::{preview_transform, ColorMatrix, GammaRamp};
+use crate::color::{inverse_transform, preview_transform, ColorMatrix, GammaRamp};
 
 /// Generates a rich procedural Splendid calibration preview image (landscape sunset +
 /// sky gradient + forest/water reflection + color checker & skin tone strip + gray ramp).
-/// Left side of `split_x` (0.0..=1.0) shows Before (unmodified), right side shows After
-/// simulated color response so users can judge subtle differences right away.
+///
+/// - When `inverse_mode` is `true` (correction is active on the display showing the window):
+///   - Left of `split_x` (Before) = inverse-transformed source (cancels active hardware curve/matrix)
+///   - Right of `split_x` (After) = raw source (hardware applies the active curve/matrix)
+/// - When `inverse_mode` is `false` (bypassed / failed / window on another display):
+///   - Left of `split_x` (Before) = raw source
+///   - Right of `split_x` (After) = forward-simulated source
 pub fn render_preview_image(
     width: usize,
     height: usize,
@@ -13,6 +18,7 @@ pub fn render_preview_image(
     matrix: &ColorMatrix,
     split_x: f32,
     simulate_after: bool,
+    inverse_mode: bool,
 ) -> ColorImage {
     let mut pixels = vec![0u8; width * height * 4];
     let swatch_h = (height as f32 * 0.17) as usize;
@@ -50,7 +56,15 @@ pub fn render_preview_image(
                 }
             };
 
-            let out = if simulate_after && u >= split_x {
+            let out = if !simulate_after {
+                rgb
+            } else if inverse_mode {
+                if u < split_x {
+                    inverse_transform(rgb, ramp, matrix)
+                } else {
+                    rgb
+                }
+            } else if u >= split_x {
                 preview_transform(rgb, ramp, matrix)
             } else {
                 rgb

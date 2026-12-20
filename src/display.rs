@@ -737,3 +737,47 @@ pub fn apply_dwm_titlebar_theme(is_dark: bool) {
         FreeLibrary(lib);
     }
 }
+
+/// Returns the Windows display device name (e.g. `\\.\DISPLAY1`) currently hosting the
+/// SplendidRS window, so A/B preview knows whether hardware correction is active on it.
+pub fn window_display_name() -> Option<String> {
+    use windows_sys::Win32::Foundation::HWND;
+
+    #[repr(C)]
+    struct MonitorInfoExW {
+        cb_size: u32,
+        rc_monitor: [i32; 4],
+        rc_work: [i32; 4],
+        dw_flags: u32,
+        sz_device: [u16; 32],
+    }
+
+    #[link(name = "user32")]
+    extern "system" {
+        fn FindWindowW(lp_class_name: *const u16, lp_window_name: *const u16) -> HWND;
+        fn MonitorFromWindow(hwnd: HWND, dw_flags: u32) -> isize;
+        fn GetMonitorInfoW(hmonitor: isize, lpmi: *mut MonitorInfoExW) -> i32;
+    }
+
+    const MONITOR_DEFAULTTONEAREST: u32 = 2;
+    let title_w: Vec<u16> = "SplendidRS"
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .collect();
+    unsafe {
+        let hwnd = FindWindowW(ptr::null(), title_w.as_ptr());
+        if hwnd.is_null() {
+            return None;
+        }
+        let hmon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+        if hmon == 0 {
+            return None;
+        }
+        let mut info: MonitorInfoExW = std::mem::zeroed();
+        info.cb_size = std::mem::size_of::<MonitorInfoExW>() as u32;
+        if GetMonitorInfoW(hmon, &mut info) == 0 {
+            return None;
+        }
+        Some(utf16_array_to_string(&info.sz_device))
+    }
+}

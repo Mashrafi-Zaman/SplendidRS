@@ -442,6 +442,104 @@ pub fn preview_transform(rgb: [f32; 3], ramp: &GammaRamp, matrix: &ColorMatrix) 
     [sample(0, rm), sample(1, gm), sample(2, bm)]
 }
 
+/// Invert a single channel value through a monotonic 256-entry gamma ramp using
+/// linear interpolation, safely handling flat runs (including at 0 and 255).
+fn invert_ramp_channel(channel: &[u16; 256], y: f32) -> f32 {
+    let target = y.clamp(0.0, 1.0) * 65535.0;
+    let first = channel[0] as f32;
+    let last = channel[255] as f32;
+    if target <= first {
+        return 0.0;
+    }
+    if target >= last {
+        return 1.0;
+    }
+
+    // Find the first index with value >= target and the last index with value <= target.
+    let mut lo = 0usize;
+    while lo < 255 && (channel[lo] as f32) < target {
+        lo += 1;
+    }
+    let mut hi = 255usize;
+    while hi > 0 && (channel[hi] as f32) > target {
+        hi -= 1;
+    }
+
+    if hi >= lo {
+        // Exact hit or flat section where multiple indices share `target`.
+        return ((lo + hi) as f32 * 0.5) / 255.0;
+    }
+
+    // Strictly bracketed: channel[hi] < target < channel[lo]
+    let v_hi = channel[hi] as f32;
+    let v_lo = channel[lo] as f32;
+    let denom = v_lo - v_hi;
+    if denom.abs() < 1e-6 {
+        return ((hi + lo) as f32 * 0.5) / 255.0;
+    }
+    let t = (target - v_hi) / denom;
+    (hi as f32 + t * (lo - hi) as f32).clamp(0.0, 255.0) / 255.0
+}
+
+/// Invert a row-vector `out = in * M` MAGCOLOREFFECT matrix (3x3 RGB submatrix).
+fn invert_matrix_3x3(m: &ColorMatrix) -> Option<[f32; 9]> {
+    let a = [
+        m[0], m[1], m[2], //
+        m[5], m[6], m[7], //
+        m[10], m[11], m[12],
+    ];
+    let c00 = a[4] * a[8] - a[5] * a[7];
+    let c01 = -(a[3] * a[8] - a[5] * a[6]);
+    let c02 = a[3] * a[7] - a[4] * a[6];
+    let det = a[0] * c00 + a[1] * c01 + a[2] * c02;
+    if det.abs() < 1e-8 || !det.is_finite() {
+        return None;
+    }
+    let id = 1.0 / det;
+    // Adjugate = transpose of cofactor matrix
+    Some([
+        c00 * id,
+        -(a[1] * a[8] - a[2] * a[7]) * id,
+        (a[1] * a[5] - a[2] * a[4]) * id,
+        c01 * id,
+        (a[0] * a[8] - a[2] * a[6]) * id,
+        -(a[0] * a[5] - a[2] * a[3]) * id,
+        c02 * id,
+        -(a[0] * a[7] - a[1] * a[6]) * id,
+        (a[0] * a[4] - a[1] * a[3]) * id,
+    ])
+}
+
+/// Inverse of `preview_transform` for accurate A/B preview when the display is already
+/// applying `ramp` and (optionally) `matrix`: inverse ramp first, then inverse matrix, clamped 0..1.
+/// Pass `&IDENTITY_MATRIX` when the Magnification matrix is not actually active.
+pub fn inverse_transform(rgb: [f32; 3], ramp: &GammaRamp, matrix: &ColorMatrix) -> [f32; 3] {
+    let r_lin = invert_ramp_channel(&ramp[0], rgb[0]);
+    let g_lin = invert_ramp_channel(&ramp[1], rgb[1]);
+    let b_lin = invert_ramp_channel(&ramp[2], rgb[2]);
+
+    if is_identity_matrix(matrix) {
+        return [r_lin, g_lin, b_lin];
+    }
+
+    let rv = r_lin - matrix[20];
+    let gv = g_lin - matrix[21];
+    let bv = b_lin - matrix[22];
+
+    if let Some(inv) = invert_matrix_3x3(matrix) {
+        let r_out = rv * inv[0] + gv * inv[3] + bv * inv[6];
+        let g_out = rv * inv[1] + gv * inv[4] + bv * inv[7];
+        let b_out = rv * inv[2] + gv * inv[5] + bv * inv[8];
+        [
+            r_out.clamp(0.0, 1.0),
+            g_out.clamp(0.0, 1.0),
+            b_out.clamp(0.0, 1.0),
+        ]
+    } else {
+        [r_lin, g_lin, b_lin]
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -597,6 +695,52 @@ mod tests {
         let cct = crate::edid::estimate_cct(&crate::edid::Chromaticity { x: 0.31, y: 0.1858 });
         assert!(cct.is_finite());
         assert_eq!(cct, 6500.0);
+    }
+
+    #[test]
+    fn inverse_transform_roundtrips_in_range_colours_and_handles_flat_ramp() {
+        let vcgt = crate::icc::parse_icc_vcgt(crate::icc::MEASURED_B156HAN02_1_ICM).unwrap();
+        let params = ColorParams {
+            cct_kelvin: 5200.0,
+            gamma: 1.05,
+            contrast: 0.08,
+            brightness: 0.0,
+            rgb_gain: [1.0, 1.0, 1.0],
+            saturation: 1.32,
+            black_anchor: 0.0,
+        };
+        let ramp = compose_ramp(Some(&vcgt), &build_gamma_ramp(&params));
+        let matrix = build_color_matrix(&params, true);
+
+        // In-range colours that remain below clipped max on every channel after matrix + ramp
+        let samples = [
+            [0.25, 0.25, 0.25],
+            [0.45, 0.45, 0.45],
+            [0.50, 0.35, 0.28],
+            [0.32, 0.48, 0.36],
+            [0.30, 0.38, 0.55],
+        ];
+        for src in samples {
+            let inv = inverse_transform(src, &ramp, &matrix);
+            let roundtrip = preview_transform(inv, &ramp, &matrix);
+            for ch in 0..3 {
+                assert!(
+                    (roundtrip[ch] - src[ch]).abs() < 0.02,
+                    "src={src:?} inv={inv:?} rt={roundtrip:?}"
+                );
+            }
+        }
+
+        // Flat section safety (must never divide by zero or return NaN)
+        let mut flat = [32768u16; 256];
+        for i in 0..64 {
+            flat[i] = (i as u16) * 512;
+        }
+        for i in 192..256 {
+            flat[i] = 32768 + ((i - 192) as u16) * 512;
+        }
+        let mid = invert_ramp_channel(&flat, 32768.0 / 65535.0);
+        assert!(mid.is_finite() && mid > 0.2 && mid < 0.8, "flat mid={mid}");
     }
 
     #[test]

@@ -8,12 +8,12 @@ use eframe::egui::{
 use crate::color::{
     build_color_matrix, build_gamma_ramp, compose_ramp, effective_params,
     eye_care_blue_reduction_pct, eye_care_kelvin, lerp_matrix, lerp_ramp, ColorMatrix,
-    ColorParams, GammaRamp, SplendidMode,
+    ColorParams, GammaRamp, SplendidMode, IDENTITY_MATRIX,
 };
 use crate::config::{custom_icm_applies_to, save_config, AppConfig};
 use crate::display::{
     apply_dwm_titlebar_theme, enumerate_displays, is_autostart_enabled, select_display_name,
-    set_autostart, ApplyStatus, DisplayBackend, DisplayTarget,
+    set_autostart, window_display_name, ApplyStatus, DisplayBackend, DisplayTarget,
 };
 use crate::edid::{srgb_primaries, SystemInfo};
 use crate::icc::{
@@ -63,6 +63,8 @@ pub struct SplendidApp {
     preview_dirty: bool,
     preview_split: f32,
     simulate_preview: bool,
+    preview_inverse_last: bool,
+    preview_mag_last: bool,
     show_fine_manual: bool,
     show_gamevisual: bool,
     active_tool: ActiveTool,
@@ -147,6 +149,8 @@ impl SplendidApp {
             preview_dirty: true,
             preview_split: 0.0,
             simulate_preview: false,
+            preview_inverse_last: false,
+            preview_mag_last: false,
             show_fine_manual: false,
             show_gamevisual: false,
             active_tool: ActiveTool::DisplayModes,
@@ -254,13 +258,30 @@ impl SplendidApp {
         }
     }
 
-    fn ensure_preview_texture(&mut self, ctx: &egui::Context) {
+    fn preview_uses_inverse(&self) -> bool {
+        if self.bypassed || !self.status.gamma_ok || self.transition.is_some() {
+            return false;
+        }
+        window_display_name()
+            .map(|w| w.eq_ignore_ascii_case(&self.device_name()))
+            .unwrap_or(false)
+    }
+
+    fn ensure_preview_texture(&mut self, ctx: &egui::Context, inverse_mode: bool) {
+        let mag_active = self.backend.mag_active();
+        if inverse_mode != self.preview_inverse_last || mag_active != self.preview_mag_last {
+            self.preview_dirty = true;
+        }
         if !self.preview_dirty && self.preview_tex.is_some() {
             return;
         }
         let params = self.active_params();
         let ramp = compose_ramp(self.active_vcgt(), &build_gamma_ramp(&params));
-        let matrix = build_color_matrix(&params, self.config.use_color_matrix);
+        let matrix = if mag_active {
+            build_color_matrix(&params, self.config.use_color_matrix)
+        } else {
+            IDENTITY_MATRIX
+        };
         let img = render_preview_image(
             560,
             168,
@@ -268,9 +289,12 @@ impl SplendidApp {
             &matrix,
             self.preview_split,
             self.simulate_preview,
+            inverse_mode,
         );
         self.preview_tex =
             Some(ctx.load_texture("splendid_preview", img, TextureOptions::LINEAR));
+        self.preview_inverse_last = inverse_mode;
+        self.preview_mag_last = mag_active;
         self.preview_dirty = false;
     }
 
@@ -426,7 +450,8 @@ impl SplendidApp {
     }
 
     fn draw_preview_card(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, p: Palette) {
-        self.ensure_preview_texture(ctx);
+        let inverse_mode = self.preview_uses_inverse();
+        self.ensure_preview_texture(ctx, inverse_mode);
         m3_card_frame(10.0).show(ui, |ui| {
             let avail_w = ui.available_width();
             let img_h = (avail_w * (168.0 / 560.0)).round().clamp(124.0, 176.0);
@@ -460,12 +485,14 @@ impl SplendidApp {
                 );
                 if self.simulate_preview && self.preview_split > 0.05 && self.preview_split < 0.95 {
                     let badge_bg = Color32::from_rgba_unmultiplied(16, 18, 24, 175);
+                    let right_lbl = if inverse_mode { "AFTER" } else { "SIM. AFTER" };
+                    let r_w = if inverse_mode { 52.0 } else { 70.0 };
                     let l_rect = Rect::from_min_size(rect.left_top() + Vec2::new(8.0, 8.0), Vec2::new(56.0, 18.0));
-                    let r_rect = Rect::from_min_size(rect.right_top() + Vec2::new(-78.0, 8.0), Vec2::new(70.0, 18.0));
+                    let r_rect = Rect::from_min_size(rect.right_top() + Vec2::new(-(r_w + 8.0), 8.0), Vec2::new(r_w, 18.0));
                     ui.painter().rect_filled(l_rect, Rounding::same(9.0), badge_bg);
                     ui.painter().rect_filled(r_rect, Rounding::same(9.0), badge_bg);
                     ui.painter().text(l_rect.center(), egui::Align2::CENTER_CENTER, "BEFORE", font_medium(9.5), Color32::WHITE);
-                    ui.painter().text(r_rect.center(), egui::Align2::CENTER_CENTER, "SIM. AFTER", font_medium(9.5), Color32::WHITE);
+                    ui.painter().text(r_rect.center(), egui::Align2::CENTER_CENTER, right_lbl, font_medium(9.5), Color32::WHITE);
                 }
             }
 
@@ -483,7 +510,7 @@ impl SplendidApp {
                         self.preview_split = if sim { 0.5 } else { 0.0 };
                         self.preview_dirty = true;
                     }
-                    ui.label(medium_text("A/B Simulate", 11.5, p.on_surface_variant));
+                    ui.label(medium_text("A/B Preview", 11.5, p.on_surface_variant));
                 });
             });
 
@@ -495,6 +522,12 @@ impl SplendidApp {
                     self.preview_split = sp;
                     self.preview_dirty = true;
                 }
+                let note = if inverse_mode {
+                    "Before inverts the active curve/matrix. Very bright colours in Before are approximate, as they cannot exceed the corrected maximum."
+                } else {
+                    "Simulated preview (window is on another display or correction is inactive)."
+                };
+                ui.add(egui::Label::new(body_text(note, 10.6, p.on_surface_variant)).wrap());
             }
         });
     }
