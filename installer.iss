@@ -36,6 +36,9 @@ Name: "{autodesktop}\SplendidRS"; Filename: "{app}\SplendidRS.exe"; IconFilename
 [Run]
 Filename: "{app}\SplendidRS.exe"; Description: "{cm:LaunchProgram,SplendidRS}"; Flags: nowait postinstall skipifsilent shellexec
 
+[Registry]
+Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: none; ValueName: "SplendidRS"; Flags: uninsdeletevalue dontcreatekey
+
 [Code]
 procedure StopRunningSplendidRS();
 var
