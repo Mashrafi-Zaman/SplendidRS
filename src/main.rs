@@ -209,6 +209,15 @@ fn main() -> eframe::Result<()> {
         return Ok(());
     }
 
+    // Allow only one GUI instance (CLI commands above still run while GUI is open).
+    let _instance_guard = match acquire_single_gui_instance() {
+        Some(guard) => guard,
+        None => {
+            focus_existing_window();
+            return Ok(());
+        }
+    };
+
     let icon_rgba = build_app_icon_rgba(32);
 
     let options = eframe::NativeOptions {
@@ -230,4 +239,69 @@ fn main() -> eframe::Result<()> {
         options,
         Box::new(move |cc| Ok(Box::new(SplendidApp::new(cc, cfg, system)))),
     )
+}
+
+struct InstanceGuard(Option<windows_sys::Win32::Foundation::HANDLE>);
+
+impl Drop for InstanceGuard {
+    fn drop(&mut self) {
+        if let Some(h) = self.0 {
+            unsafe {
+                windows_sys::Win32::Foundation::CloseHandle(h);
+            }
+        }
+    }
+}
+
+fn acquire_single_gui_instance() -> Option<InstanceGuard> {
+    use windows_sys::Win32::Foundation::{GetLastError, ERROR_ALREADY_EXISTS, HANDLE};
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn CreateMutexW(
+            lp_mutex_attributes: *const std::ffi::c_void,
+            b_initial_owner: i32,
+            lp_name: *const u16,
+        ) -> HANDLE;
+    }
+
+    let name: Vec<u16> = "Local\\SplendidRS_GUI_SingleInstance_Mutex"
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .collect();
+    unsafe {
+        let handle = CreateMutexW(std::ptr::null(), 0, name.as_ptr());
+        if handle.is_null() {
+            return Some(InstanceGuard(None));
+        }
+        if GetLastError() == ERROR_ALREADY_EXISTS {
+            windows_sys::Win32::Foundation::CloseHandle(handle);
+            return None;
+        }
+        Some(InstanceGuard(Some(handle)))
+    }
+}
+
+fn focus_existing_window() {
+    use windows_sys::Win32::Foundation::HWND;
+
+    #[link(name = "user32")]
+    extern "system" {
+        fn FindWindowW(lp_class_name: *const u16, lp_window_name: *const u16) -> HWND;
+        fn ShowWindow(hwnd: HWND, n_cmd_show: i32) -> i32;
+        fn SetForegroundWindow(hwnd: HWND) -> i32;
+    }
+
+    const SW_RESTORE: i32 = 9;
+    let title_w: Vec<u16> = "SplendidRS"
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .collect();
+    unsafe {
+        let hwnd = FindWindowW(std::ptr::null(), title_w.as_ptr());
+        if !hwnd.is_null() {
+            let _ = ShowWindow(hwnd, SW_RESTORE);
+            let _ = SetForegroundWindow(hwnd);
+        }
+    }
 }
