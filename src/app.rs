@@ -12,8 +12,9 @@ use crate::color::{
 };
 use crate::config::{custom_icm_applies_to, save_config, AppConfig};
 use crate::display::{
-    apply_dwm_titlebar_theme, enumerate_displays, is_autostart_enabled, select_display_name,
-    set_autostart, window_display_name, ApplyStatus, DisplayBackend, DisplayTarget,
+    apply_dwm_titlebar_theme, cleanup_legacy_run_entry, enumerate_displays,
+    query_scheduled_task_status, select_display_name, window_display_name, ApplyStatus,
+    DisplayBackend, DisplayTarget, ScheduledTaskStatus,
 };
 use crate::edid::{srgb_primaries, SystemInfo};
 use crate::icc::{
@@ -69,7 +70,7 @@ pub struct SplendidApp {
     show_gamevisual: bool,
     active_tool: ActiveTool,
     toasts: ToastManager,
-    autostart_cached: bool,
+    task_status: ScheduledTaskStatus,
     measured_vcgt: Option<GammaRamp>,
     measured_label: String,
     measured_summary: String,
@@ -121,6 +122,8 @@ impl SplendidApp {
         let init_ramp = compose_ramp(base, &build_gamma_ramp(&params));
         let init_matrix = build_color_matrix(&params, config.use_color_matrix);
         let mut backend = DisplayBackend::new(Some(&device), Some(&init_ramp));
+        cleanup_legacy_run_entry();
+        let task_status = query_scheduled_task_status();
         let bypassed = !config.correction_enabled || !config.apply_on_startup;
         let status = if !bypassed {
             let st = backend.apply(&device, &init_ramp, &init_matrix);
@@ -158,7 +161,7 @@ impl SplendidApp {
             show_gamevisual: false,
             active_tool: ActiveTool::DisplayModes,
             toasts: ToastManager::default(),
-            autostart_cached: is_autostart_enabled(),
+            task_status,
             measured_vcgt,
             measured_label,
             measured_summary,
@@ -1340,27 +1343,22 @@ impl SplendidApp {
                 dirty = true;
             }
 
-            let mut auto = self.autostart_cached;
-            if row(
-                &mut auto,
-                "Apply saved profile on Windows login",
-                "Runs SplendidRS.exe --apply silently at sign-in (exits immediately, zero background usage).",
-            ) {
-                match set_autostart(auto) {
-                    Ok(()) => {
-                        self.autostart_cached = auto;
-                        self.toasts.push_result(
-                            if auto {
-                                "Enabled Windows login apply entry"
-                            } else {
-                                "Removed Windows login apply entry"
-                            },
-                            false,
-                        );
-                    }
-                    Err(e) => self.toasts.push_result(e, true),
+            let auto_desc = match self.task_status {
+                ScheduledTaskStatus::Ok => {
+                    "Runs SplendidRS.exe --restore silently after sign-in, sleep/wake, and unlock (no tray icon or resident app)."
                 }
-            }
+                ScheduledTaskStatus::Missing => {
+                    "Requires the installed version."
+                }
+                ScheduledTaskStatus::WrongPath => {
+                    "Task points to another copy. Reinstall SplendidRS to fix it."
+                }
+            };
+            dirty |= row(
+                &mut self.config.auto_restore,
+                "Restore colours after sign-in, sleep and unlock",
+                auto_desc,
+            );
 
             if dirty {
                 save_config(&self.config);

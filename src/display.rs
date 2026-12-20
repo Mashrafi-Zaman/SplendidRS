@@ -11,8 +11,8 @@ use windows_sys::Win32::Graphics::Gdi::{
 };
 use windows_sys::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
 use windows_sys::Win32::System::Registry::{
-    RegCloseKey, RegDeleteValueW, RegOpenKeyExW, RegQueryValueExW, RegSetValueExW, HKEY,
-    HKEY_CURRENT_USER, KEY_READ, KEY_SET_VALUE, REG_DWORD, REG_SZ,
+    RegCloseKey, RegDeleteValueW, RegOpenKeyExW, RegQueryValueExW, HKEY, HKEY_CURRENT_USER,
+    KEY_READ, KEY_SET_VALUE, REG_DWORD,
 };
 
 use crate::color::{identity_ramp, is_identity_matrix, ColorMatrix, GammaRamp, IDENTITY_MATRIX};
@@ -482,72 +482,96 @@ fn utf16_array_to_string(arr: &[u16]) -> String {
         .into_owned()
 }
 
-// ---------- Windows Startup (HKCU\Software\Microsoft\Windows\CurrentVersion\Run) ----------
+// ---------- Legacy HKCU Run cleanup & Scheduled Task verification ----------
 
 const RUN_KEY: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Run";
 const APP_VALUE: &str = "SplendidRS";
 
-pub fn is_autostart_enabled() -> bool {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ScheduledTaskStatus {
+    Ok,
+    Missing,
+    WrongPath,
+}
+
+/// Removes any leftover `SplendidRS` value from `HKCU\...\Run` (no admin required).
+pub fn cleanup_legacy_run_entry() {
     unsafe {
         let mut hkey: HKEY = ptr::null_mut();
         let key_w: Vec<u16> = RUN_KEY.encode_utf16().chain(std::iter::once(0)).collect();
-        if RegOpenKeyExW(HKEY_CURRENT_USER, key_w.as_ptr(), 0, KEY_READ, &mut hkey) != 0 {
-            return false;
+        if RegOpenKeyExW(HKEY_CURRENT_USER, key_w.as_ptr(), 0, KEY_SET_VALUE, &mut hkey) != 0 {
+            return;
         }
         let val_w: Vec<u16> = APP_VALUE.encode_utf16().chain(std::iter::once(0)).collect();
-        let mut dtype: u32 = 0;
-        let mut size: u32 = 0;
-        let status = RegQueryValueExW(
-            hkey,
-            val_w.as_ptr(),
-            ptr::null_mut(),
-            &mut dtype,
-            ptr::null_mut(),
-            &mut size,
-        );
+        let _ = RegDeleteValueW(hkey, val_w.as_ptr());
         RegCloseKey(hkey);
-        status == 0 && size > 0
     }
 }
 
-pub fn set_autostart(enable: bool) -> Result<(), String> {
-    unsafe {
-        let mut hkey: HKEY = ptr::null_mut();
-        let key_w: Vec<u16> = RUN_KEY.encode_utf16().chain(std::iter::once(0)).collect();
-        if RegOpenKeyExW(
-            HKEY_CURRENT_USER,
-            key_w.as_ptr(),
-            0,
-            KEY_SET_VALUE,
-            &mut hkey,
-        ) != 0
-        {
-            return Err("Could not open HKCU Run registry key".to_string());
-        }
-        let val_w: Vec<u16> = APP_VALUE.encode_utf16().chain(std::iter::once(0)).collect();
-        let status = if enable {
-            let exe = std::env::current_exe()
-                .map_err(|e| format!("Failed to locate exe: {e}"))?;
-            let cmd = format!("\"{}\" --apply", exe.display());
-            let data_w: Vec<u16> = cmd.encode_utf16().chain(std::iter::once(0)).collect();
-            RegSetValueExW(
-                hkey,
-                val_w.as_ptr(),
-                0,
-                REG_SZ,
-                data_w.as_ptr() as *const u8,
-                (data_w.len() * 2) as u32,
-            )
-        } else {
-            RegDeleteValueW(hkey, val_w.as_ptr())
-        };
-        RegCloseKey(hkey);
-        if status == 0 || (!enable && status == 2) {
-            Ok(())
-        } else {
-            Err(format!("Registry update failed (code {status})"))
-        }
+fn xml_unescape(s: &str) -> String {
+    s.replace("&quot;", "\"")
+        .replace("&apos;", "'")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&amp;", "&")
+}
+
+/// Pure parser comparing the `<Command>` element in `schtasks /Query /XML` output
+/// against the currently running executable path.
+pub fn parse_task_status_from_xml(xml: &str, current_exe: &str) -> ScheduledTaskStatus {
+    let Some(start_tag) = xml.find("<Command>") else {
+        return ScheduledTaskStatus::Missing;
+    };
+    let rest = &xml[start_tag + "<Command>".len()..];
+    let Some(end_tag) = rest.find("</Command>") else {
+        return ScheduledTaskStatus::Missing;
+    };
+    let raw_cmd = xml_unescape(rest[..end_tag].trim());
+    let cmd = raw_cmd.trim_matches('"').trim();
+    let cur = current_exe.trim_matches('"').trim();
+    if cmd.is_empty() {
+        ScheduledTaskStatus::Missing
+    } else if cmd.eq_ignore_ascii_case(cur) {
+        ScheduledTaskStatus::Ok
+    } else {
+        ScheduledTaskStatus::WrongPath
     }
+}
+
+fn decode_schtasks_output(bytes: &[u8]) -> String {
+    if bytes.len() >= 2 && bytes[0] == 0xFF && bytes[1] == 0xFE {
+        let u16s: Vec<u16> = bytes[2..]
+            .chunks_exact(2)
+            .map(|c| u16::from_le_bytes([c[0], c[1]]))
+            .collect();
+        String::from_utf16_lossy(&u16s)
+    } else {
+        String::from_utf8_lossy(bytes).into_owned()
+    }
+}
+
+/// Checks once whether the `SplendidRS` scheduled task exists and points to this exe.
+/// Runs with `CREATE_NO_WINDOW` so no console flashes.
+pub fn query_scheduled_task_status() -> ScheduledTaskStatus {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+    let Ok(current_exe) = std::env::current_exe() else {
+        return ScheduledTaskStatus::Missing;
+    };
+    let cur_str = current_exe.to_string_lossy();
+    let Ok(output) = std::process::Command::new("schtasks")
+        .args(["/Query", "/TN", "SplendidRS", "/XML"])
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()
+    else {
+        return ScheduledTaskStatus::Missing;
+    };
+    if !output.status.success() {
+        return ScheduledTaskStatus::Missing;
+    }
+    let xml = decode_schtasks_output(&output.stdout);
+    parse_task_status_from_xml(&xml, &cur_str)
 }
 
 /// Reads Windows theme preference matching LiteCleaner's `system_prefers_dark_mode()`.
@@ -695,6 +719,28 @@ mod tests {
         let entry = parsed.displays.get("\\\\.\\DISPLAY1").unwrap();
         assert_eq!(entry.original.as_ref().unwrap().to_ramp().unwrap(), identity_ramp());
         assert_eq!(entry.last_applied.as_ref().unwrap().to_ramp().unwrap(), orig);
+    }
+
+    #[test]
+    fn parse_task_status_matches_missing_ok_and_wrong_path() {
+        assert_eq!(
+            parse_task_status_from_xml("", "C:\\App\\SplendidRS.exe"),
+            ScheduledTaskStatus::Missing
+        );
+        let xml = r#"<Task><Actions><Exec><Command>C:\Apps &amp; Tools\SplendidRS.exe</Command><Arguments>--restore</Arguments></Exec></Actions></Task>"#;
+        assert_eq!(
+            parse_task_status_from_xml(xml, "c:\\apps & tools\\splendidrs.exe"),
+            ScheduledTaskStatus::Ok
+        );
+        assert_eq!(
+            parse_task_status_from_xml(xml, "C:\\Other\\SplendidRS.exe"),
+            ScheduledTaskStatus::WrongPath
+        );
+        let quoted = r#"<Task><Actions><Exec><Command>"C:\Apps\SplendidRS.exe"</Command></Exec></Actions></Task>"#;
+        assert_eq!(
+            parse_task_status_from_xml(quoted, "C:\\Apps\\SplendidRS.exe"),
+            ScheduledTaskStatus::Ok
+        );
     }
 }
 
