@@ -214,15 +214,17 @@ begin
     InstallScheduledTask();
 end;
 
-function InitializeUninstall(): Boolean;
+procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 var
   AppExe: String;
   ResultCode: Integer;
 begin
-  StopRunningSplendidRS();
-  AppExe := ExpandConstant('{app}\SplendidRS.exe');
-  if FileExists(AppExe) then
-    Exec(AppExe, '--reset', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
-  RemoveScheduledTask();
-  Result := True;
+  if CurUninstallStep = usUninstall then
+  begin
+    StopRunningSplendidRS();
+    AppExe := ExpandConstant('{app}\SplendidRS.exe');
+    if FileExists(AppExe) then
+      Exec(AppExe, '--reset', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+    RemoveScheduledTask();
+  end;
 end;
