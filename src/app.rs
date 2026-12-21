@@ -1,7 +1,7 @@
 use std::time::{Duration, Instant};
 
 use eframe::egui::{
-    self, Align, Color32, ColorImage, FontId, Layout, Pos2, Rect, RichText, Rounding, Sense,
+    self, Align, Color32, ColorImage, FontId, Layout, Pos2, Rect, Rounding, Sense,
     Stroke, TextureHandle, TextureOptions, Vec2, ViewportCommand,
 };
 
@@ -1159,174 +1159,335 @@ impl SplendidApp {
     fn draw_panel_view(&mut self, ui: &mut egui::Ui, p: Palette) {
         let panel = self.current_panel.clone();
         let icm_name = panel.splendid_icm_filename(&self.system.model, "8086");
+        let gap = 12.0;
+        let full_w = ui.available_width();
 
-        m3_card_frame(16.0).show(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.label(display_text("Detected Display Panel", 14.0, p.on_surface));
-                if panel.is_fallback {
-                    m3_badge(ui, "BASELINE", p.warning);
-                } else {
-                    m3_badge(ui, "LIVE EDID", p.success);
-                }
-            });
-            ui.add_space(8.0);
-            egui::Grid::new("panel_info_grid")
-                .num_columns(2)
-                .spacing([18.0, 5.0])
-                .show(ui, |ui| {
-                    kv(ui, "Laptop", &format!("{} {}", self.system.manufacturer, self.system.model), p);
-                    kv(ui, "Panel Model", &format!("{} ({})", panel.model_name, panel.hardware_id), p);
-                    kv(ui, "Manufacturer", &format!("{} (BE {} / LE {})", panel.manufacturer, panel.vendor_hex_be, panel.vendor_hex_le), p);
-                    kv(ui, "Resolution", &format!("{}×{} @ {:.2} Hz ({}-bit)", panel.width_px, panel.height_px, panel.refresh_hz, panel.bit_depth), p);
-                    kv(ui, "Physical / EDID", &format!("{}×{} cm ({:.1}\") · EDID {} · {} W{}", panel.width_cm, panel.height_cm, panel.diagonal_in, panel.edid_version, panel.year, panel.week), p);
-                    kv(ui, "Gamut vs sRGB", &format!("{:.1}% coverage ({:.1}% area) · Native CCT {:.0}K", panel.srgb_coverage_pct, panel.srgb_area_pct, panel.native_cct_k), p);
-                    kv(ui, "Splendid ICM Key", &icm_name, p);
-                    kv(ui, "Active Baseline", &self.measured_label, p);
-                });
-        });
+        // ---------- Summary tiles ----------
+        let resolution = if panel.width_px > 0 {
+            format!("{} × {}", panel.width_px, panel.height_px)
+        } else {
+            "Unknown".to_string()
+        };
+        let refresh = if panel.refresh_hz > 0.0 {
+            format!("{:.2} Hz · {}-bit", panel.refresh_hz, panel.bit_depth)
+        } else {
+            format!("{}-bit", panel.bit_depth)
+        };
+        let d65_delta = panel.native_cct_k - 6504.0;
+        let white_sub = if d65_delta.abs() < 100.0 {
+            "Close to D65 (6504 K)".to_string()
+        } else if d65_delta < 0.0 {
+            format!("{:.0} K warmer than D65", -d65_delta)
+        } else {
+            format!("{:.0} K cooler than D65", d65_delta)
+        };
+        let profile_sub = if !self.config.normal_calibrated {
+            "Profile switched off (1:1)".to_string()
+        } else if self.measured_vcgt.is_none() {
+            "Neutral baseline".to_string()
+        } else {
+            "Base for every mode".to_string()
+        };
+        let tiles: [(&str, String, String, Option<f32>); 4] = [
+            ("RESOLUTION", resolution, refresh, None),
+            (
+                "sRGB COVERAGE",
+                format!("{:.1}%", panel.srgb_coverage_pct),
+                format!("{:.1}% of the sRGB area", panel.srgb_area_pct),
+                Some((panel.srgb_coverage_pct / 100.0) as f32),
+            ),
+            ("NATIVE WHITE", format!("{:.0} K", panel.native_cct_k), white_sub, None),
+            (
+                "ACTIVE PROFILE",
+                self.measured_label.trim_end_matches(" (Default)").to_string(),
+                profile_sub,
+                None,
+            ),
+        ];
+        let cols = if full_w < 560.0 { 2 } else { 4 };
+        let rows = (tiles.len() + cols - 1) / cols;
+        let tile_w = (full_w - gap * (cols as f32 - 1.0)) / cols as f32;
+        let tile_h = 94.0;
+        let (tiles_rect, _) = ui.allocate_exact_size(
+            Vec2::new(full_w, rows as f32 * tile_h + (rows as f32 - 1.0) * gap),
+            Sense::hover(),
+        );
+        for (i, (label, value, sub, frac)) in tiles.iter().enumerate() {
+            let (r, c) = (i / cols, i % cols);
+            let rect = Rect::from_min_size(
+                tiles_rect.min + Vec2::new(c as f32 * (tile_w + gap), r as f32 * (tile_h + gap)),
+                Vec2::new(tile_w, tile_h),
+            );
+            draw_stat_tile(ui, rect, ("tile", i), label, value, sub, *frac, p);
+        }
 
-        ui.add_space(12.0);
+        ui.add_space(gap);
 
-        m3_card_frame(16.0).show(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.label(display_text("CIE 1931 Gamut Comparison", 13.5, p.on_surface));
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    ui.label(medium_text("■ sRGB", 11.0, p.on_surface_variant));
-                    ui.add_space(8.0);
-                    ui.label(medium_text("○ D65", 10.6, p.on_surface_variant));
-                    ui.add_space(8.0);
-                    ui.label(medium_text(&format!("■ {}", panel.model_name), 11.0, p.primary));
-                });
-            });
-            ui.add_space(8.0);
-            draw_cie_diagram(ui, &panel, p);
-            ui.add_space(6.0);
-            ui.label(body_text(
-                &format!(
-                    "Original GL553VD Splendid failed because it only included GL553VD_8086_E430046F.icm (LGD046F), not {icm_name}."
-                ),
-                11.2,
-                p.on_surface_variant,
-            ));
-        });
+        // ---------- Panel details + gamut chart ----------
+        let two_col = full_w >= 700.0;
+        let col_w = if two_col { (full_w - gap) / 2.0 } else { full_w };
+        let pad = 18.0;
+        let header_h = 30.0;
+        let chart_h = if two_col {
+            (col_w * 0.66).clamp(270.0, 430.0)
+        } else {
+            (col_w * 0.72).clamp(250.0, 380.0)
+        };
+        let detail_rows = 7.0;
+        let chroma_rows = 4.0;
+        let section_gap = 30.0;
+        let details_min_h = pad * 2.0 + header_h + section_gap + (detail_rows + chroma_rows) * 23.0;
+        let chart_card_h = pad * 2.0 + header_h + chart_h;
+        let (details_h, chart_card_h) = if two_col {
+            let h = details_min_h.max(chart_card_h);
+            (h, h)
+        } else {
+            (details_min_h, chart_card_h)
+        };
 
-        ui.add_space(12.0);
+        let total_h = if two_col { details_h } else { details_h + gap + chart_card_h };
+        let (block, _) = ui.allocate_exact_size(Vec2::new(full_w, total_h), Sense::hover());
+        let details_rect = Rect::from_min_size(block.min, Vec2::new(col_w, details_h));
+        let chart_rect = if two_col {
+            Rect::from_min_size(
+                block.min + Vec2::new(col_w + gap, 0.0),
+                Vec2::new(col_w, chart_card_h),
+            )
+        } else {
+            Rect::from_min_size(
+                block.min + Vec2::new(0.0, details_h + gap),
+                Vec2::new(col_w, chart_card_h),
+            )
+        };
 
-        ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing = Vec2::new(8.0, 8.0);
-            if ui
-                .add(m3_filled_button(
-                    "Export ICM Profile",
-                    Vec2::new(152.0, 36.0),
-                    true,
-                ))
-                .clicked()
+        // Details card
+        paint_card(ui.painter(), details_rect, p);
+        let inner = details_rect.shrink(pad);
+        let painter = ui.painter().clone();
+        paint_text(
+            ui,
+            "det_title",
+            &painter,
+            inner.left_top(),
+            egui::Align2::LEFT_TOP,
+            "Display panel",
+            font_medium(14.5),
+            p.on_surface,
+            inner.width() - 110.0,
+        );
+        if panel.is_fallback {
+            paint_pill(&painter, inner.right_top(), "BASELINE", p.warning);
+        } else {
+            paint_pill(&painter, inner.right_top(), "LIVE EDID", p.success);
+        }
+
+        let rows_total = detail_rows + chroma_rows;
+        let row_h = ((inner.height() - header_h - section_gap) / rows_total).clamp(23.0, 42.0);
+        let label_w = (inner.width() * 0.36).clamp(104.0, 150.0);
+        let manufactured = if panel.year == 0 {
+            "Unknown".to_string()
+        } else if panel.week == 0 || panel.week > 54 {
+            panel.year.to_string()
+        } else {
+            format!("Week {}, {}", panel.week, panel.year)
+        };
+        let size = if panel.width_cm > 0 {
+            format!(
+                "{:.1}\" · {} × {} cm",
+                panel.diagonal_in, panel.width_cm, panel.height_cm
+            )
+        } else {
+            "Unknown".to_string()
+        };
+        let details: [(&str, String); 7] = [
+            ("Laptop", format!("{} {}", self.system.manufacturer, self.system.model)),
+            ("Panel", panel.model_name.clone()),
+            ("Hardware ID", format!("{} · vendor {}", panel.hardware_id, panel.vendor_hex_be)),
+            ("Screen size", size),
+            ("Manufactured", manufactured),
+            ("EDID", format!("Version {} · gamma {:.2}", panel.edid_version, panel.gamma)),
+            ("Splendid ICM key", icm_name.clone()),
+        ];
+        let mut y = inner.top() + header_h;
+        for (i, (k, v)) in details.iter().enumerate() {
+            let row = Rect::from_min_size(Pos2::new(inner.left(), y), Vec2::new(inner.width(), row_h));
+            paint_row(ui, ("det", i), &painter, row, label_w, k, v, None, i > 0, p);
+            y += row_h;
+        }
+
+        y += section_gap - 22.0;
+        paint_text(
+            ui,
+            "chroma_title",
+            &painter,
+            Pos2::new(inner.left(), y),
+            egui::Align2::LEFT_TOP,
+            "CHROMATICITY (CIE xy)",
+            font_medium(10.5),
+            p.on_surface_variant,
+            inner.width(),
+        );
+        y += 22.0;
+        let chroma = [
+            ("Red", &panel.red, PRIMARY_RED),
+            ("Green", &panel.green, PRIMARY_GREEN),
+            ("Blue", &panel.blue, PRIMARY_BLUE),
+            ("White point", &panel.white, Color32::WHITE),
+        ];
+        for (i, (k, c, dot)) in chroma.iter().enumerate() {
+            let row = Rect::from_min_size(Pos2::new(inner.left(), y), Vec2::new(inner.width(), row_h));
+            let v = format!("x {:.4}   y {:.4}", c.x, c.y);
+            paint_row(ui, ("chroma", i), &painter, row, label_w, k, &v, Some(*dot), i > 0, p);
+            y += row_h;
+        }
+
+        // Chart card
+        paint_card(&painter, chart_rect, p);
+        let cinner = chart_rect.shrink(pad);
+        paint_text(
+            ui,
+            "chart_title",
+            &painter,
+            cinner.left_top(),
+            egui::Align2::LEFT_TOP,
+            "Colour gamut",
+            font_medium(14.5),
+            p.on_surface,
+            cinner.width() * 0.4,
+        );
+        paint_chart_legend(&painter, cinner.right_top() + Vec2::new(0.0, 2.0), p);
+        let plot_area = Rect::from_min_max(
+            Pos2::new(cinner.left(), cinner.top() + header_h),
+            cinner.right_bottom(),
+        );
+        draw_cie_diagram(ui, plot_area, &panel, p);
+
+        ui.add_space(gap);
+
+        // ---------- Profile tools ----------
+        let has_custom = self.config.custom_icm_path.is_some();
+        let n_buttons = if has_custom { 4 } else { 3 };
+        let btn_h = 38.0;
+        let tools_h = pad * 2.0 + 44.0 + btn_h;
+        let (tools_rect, _) = ui.allocate_exact_size(Vec2::new(full_w, tools_h), Sense::hover());
+        paint_card(ui.painter(), tools_rect, p);
+        let tinner = tools_rect.shrink(pad);
+        paint_text(
+            ui,
+            "tools_title",
+            &painter,
+            tinner.left_top(),
+            egui::Align2::LEFT_TOP,
+            "Colour profile",
+            font_medium(14.5),
+            p.on_surface,
+            tinner.width(),
+        );
+        paint_text(
+            ui,
+            "tools_sub",
+            &painter,
+            tinner.left_top() + Vec2::new(0.0, 21.0),
+            egui::Align2::LEFT_TOP,
+            "Exports Normal mode with the active profile. Installing adds it to Windows without assigning it to the display.",
+            egui::FontId::proportional(11.6),
+            p.on_surface_variant,
+            tinner.width(),
+        );
+        let bgap = 10.0;
+        let bw = (tinner.width() - bgap * (n_buttons as f32 - 1.0)) / n_buttons as f32;
+        let btn_y = tinner.bottom() - btn_h;
+        let btn_rect = |i: usize| {
+            Rect::from_min_size(
+                Pos2::new(tinner.left() + i as f32 * (bw + bgap), btn_y),
+                Vec2::new(bw, btn_h),
+            )
+        };
+        let size = Vec2::new(bw, btn_h);
+        let export_clicked = ui
+            .put(btn_rect(0), m3_filled_button("Export ICM Profile", size, true))
+            .clicked();
+        let install_clicked = ui
+            .put(btn_rect(1), m3_secondary_button("Install in Windows", size, true))
+            .clicked();
+        let import_clicked = ui
+            .put(btn_rect(2), m3_outlined_button("Import Custom .ICM", size, true))
+            .clicked();
+        let builtin_clicked = has_custom
+            && ui
+                .put(btn_rect(3), m3_outlined_button("Use Built-in Profile", size, true))
+                .clicked();
+
+        if export_clicked {
+            let ramp = self.normal_ramp();
+            let bytes = build_icc_profile(&panel, &self.system.model, "Normal", &ramp);
+            if let Some(path) = rfd::FileDialog::new()
+                .set_file_name(&icm_name)
+                .add_filter("ICC/ICM Color Profile", &["icm", "icc"])
+                .save_file()
             {
-                let ramp = self.normal_ramp();
-                let bytes = build_icc_profile(
-                    &panel,
-                    &self.system.model,
-                    "Normal",
-                    &ramp,
-                );
-                if let Some(path) = rfd::FileDialog::new()
-                    .set_file_name(&icm_name)
-                    .add_filter("ICC/ICM Color Profile", &["icm", "icc"])
-                    .save_file()
-                {
-                    match save_icc_profile(&path, &bytes) {
-                        Ok(()) => self
-                            .toasts
-                            .push_result(format!("Saved {}", path.display()), false),
-                        Err(e) => self.toasts.push_result(e, true),
-                    }
-                }
-            }
-
-            if ui
-                .add(m3_secondary_button(
-                    "Install in Windows",
-                    Vec2::new(146.0, 36.0),
-                    true,
-                ))
-                .clicked()
-            {
-                let ramp = self.normal_ramp();
-                let bytes = build_icc_profile(
-                    &panel,
-                    &self.system.model,
-                    "Normal",
-                    &ramp,
-                );
-                let tmp = std::env::temp_dir().join(&icm_name);
-                match save_icc_profile(&tmp, &bytes).and_then(|()| install_icc_profile(&tmp)) {
-                    Ok(msg) => self.toasts.push_result(msg, false),
+                match save_icc_profile(&path, &bytes) {
+                    Ok(()) => self
+                        .toasts
+                        .push_result(format!("Saved {}", path.display()), false),
                     Err(e) => self.toasts.push_result(e, true),
                 }
             }
+        }
 
-            if ui
-                .add(m3_outlined_button(
-                    "Import Custom .ICM",
-                    Vec2::new(150.0, 36.0),
-                    true,
-                ))
-                .clicked()
+        if install_clicked {
+            let ramp = self.normal_ramp();
+            let bytes = build_icc_profile(&panel, &self.system.model, "Normal", &ramp);
+            let tmp = std::env::temp_dir().join(&icm_name);
+            match save_icc_profile(&tmp, &bytes).and_then(|()| install_icc_profile(&tmp)) {
+                Ok(msg) => self.toasts.push_result(msg, false),
+                Err(e) => self.toasts.push_result(e, true),
+            }
+        }
+
+        if import_clicked {
+            if let Some(path) = rfd::FileDialog::new()
+                .add_filter("ICC/ICM Color Profile", &["icm", "icc"])
+                .pick_file()
             {
-                if let Some(path) = rfd::FileDialog::new()
-                    .add_filter("ICC/ICM Color Profile", &["icm", "icc"])
-                    .pick_file()
-                {
-                    match std::fs::read(&path)
-                        .map(|b| (parse_icc_vcgt(&b), parse_icc_description(&b)))
-                    {
-                        Ok((Some(vcgt), desc)) => {
-                            let fname = path
-                                .file_name()
-                                .map(|n| n.to_string_lossy().into_owned())
-                                .unwrap_or_else(|| "custom.icm".to_string());
-                            self.config.custom_icm_path =
-                                Some(path.to_string_lossy().into_owned());
-                            self.config.custom_icm_hwid = Some(panel.hardware_id.clone());
-                            self.config.normal_calibrated = true;
-                            self.measured_vcgt = Some(vcgt);
-                            self.measured_label = format!("Custom: {}", desc.unwrap_or(fname));
-                            self.measured_summary = "User-imported ICC/ICM vcgt table".to_string();
-                            self.trigger_apply(true);
-                            self.toasts
-                                .push_result("Loaded custom ICC/ICM vcgt baseline", false);
-                        }
-                        Ok((None, _)) => self.toasts.push_result(
-                            "Selected ICC/ICM file has no vcgt calibration table tag",
-                            true,
-                        ),
-                        Err(e) => self
-                            .toasts
-                            .push_result(format!("Failed to read file: {e}"), true),
+                match std::fs::read(&path).map(|b| (parse_icc_vcgt(&b), parse_icc_description(&b))) {
+                    Ok((Some(vcgt), desc)) => {
+                        let fname = path
+                            .file_name()
+                            .map(|n| n.to_string_lossy().into_owned())
+                            .unwrap_or_else(|| "custom.icm".to_string());
+                        self.config.custom_icm_path = Some(path.to_string_lossy().into_owned());
+                        self.config.custom_icm_hwid = Some(panel.hardware_id.clone());
+                        self.config.normal_calibrated = true;
+                        self.measured_vcgt = Some(vcgt);
+                        self.measured_label = format!("Custom: {}", desc.unwrap_or(fname));
+                        self.measured_summary = "User-imported ICC/ICM vcgt table".to_string();
+                        self.trigger_apply(true);
+                        self.toasts
+                            .push_result("Loaded custom ICC/ICM vcgt baseline", false);
                     }
+                    Ok((None, _)) => self.toasts.push_result(
+                        "Selected ICC/ICM file has no vcgt calibration table tag",
+                        true,
+                    ),
+                    Err(e) => self
+                        .toasts
+                        .push_result(format!("Failed to read file: {e}"), true),
                 }
             }
+        }
 
-            if self.config.custom_icm_path.is_some()
-                && ui
-                    .add(m3_outlined_button(
-                        "Use Built-in Profile",
-                        Vec2::new(146.0, 36.0),
-                        true,
-                    ))
-                    .clicked()
-            {
-                self.config.custom_icm_path = None;
-                self.config.custom_icm_hwid = None;
-                let (v, l, s) = load_baseline_vcgt(&self.config, &panel);
-                self.measured_vcgt = v;
-                self.measured_label = l;
-                self.measured_summary = s;
-                self.trigger_apply(true);
-                self.toasts
-                    .push_result("Switched back to built-in B156HAN02.1 profile", false);
-            }
-        });
+        if builtin_clicked {
+            self.config.custom_icm_path = None;
+            self.config.custom_icm_hwid = None;
+            let (v, l, s) = load_baseline_vcgt(&self.config, &panel);
+            self.measured_vcgt = v;
+            self.measured_label = l;
+            self.measured_summary = s;
+            self.trigger_apply(true);
+            self.toasts
+                .push_result("Switched back to built-in B156HAN02.1 profile", false);
+        }
     }
 
     fn draw_settings_view(&mut self, ui: &mut egui::Ui, p: Palette) {
@@ -1656,123 +1817,479 @@ fn rail_button(
     }
 }
 
-fn kv(ui: &mut egui::Ui, k: &str, v: &str, p: Palette) {
-    ui.label(medium_text(k, 11.6, p.on_surface_variant));
-    ui.add(egui::Label::new(RichText::new(v).font(font_mono(11.0)).color(p.on_surface)).wrap());
-    ui.end_row();
+const PRIMARY_RED: Color32 = Color32::from_rgb(244, 81, 72);
+const PRIMARY_GREEN: Color32 = Color32::from_rgb(62, 196, 104);
+const PRIMARY_BLUE: Color32 = Color32::from_rgb(76, 139, 255);
+
+/// CIE 1931 2° spectral locus (x, y) from 380 nm to 700 nm in 5 nm steps.
+const SPECTRAL_LOCUS: [(f64, f64); 65] = [
+    (0.1741, 0.004964), (0.1740, 0.004981), (0.1738, 0.004915), (0.1736, 0.004923),
+    (0.1733, 0.004797), (0.1730, 0.004775), (0.1726, 0.004799), (0.1721, 0.004833),
+    (0.1714, 0.005102), (0.1703, 0.005789), (0.1689, 0.0069), (0.1669, 0.008556),
+    (0.1644, 0.01086), (0.1611, 0.01379), (0.1566, 0.0177), (0.1510, 0.02274),
+    (0.1440, 0.0297), (0.1355, 0.03988), (0.1241, 0.0578), (0.1096, 0.08684),
+    (0.09129, 0.1327), (0.06871, 0.2007), (0.04539, 0.295), (0.02346, 0.4127),
+    (0.008168, 0.5384), (0.003859, 0.6548), (0.01387, 0.7502), (0.03885, 0.812),
+    (0.0743, 0.8338), (0.1142, 0.8262), (0.1547, 0.8059), (0.1929, 0.7816),
+    (0.2296, 0.7543), (0.2658, 0.7243), (0.3016, 0.6923), (0.3374, 0.6588),
+    (0.3731, 0.6245), (0.4087, 0.5896), (0.4441, 0.5547), (0.4788, 0.5202),
+    (0.5125, 0.4866), (0.5448, 0.4544), (0.5752, 0.4242), (0.6029, 0.3965),
+    (0.6270, 0.3725), (0.6482, 0.3514), (0.6658, 0.334), (0.6801, 0.3197),
+    (0.6915, 0.3083), (0.7006, 0.2993), (0.7079, 0.292), (0.7140, 0.2859),
+    (0.7190, 0.2809), (0.7230, 0.2769), (0.7260, 0.274), (0.7283, 0.2717),
+    (0.7300, 0.27), (0.7311, 0.2689), (0.7320, 0.268), (0.7327, 0.2673),
+    (0.7334, 0.2666), (0.7340, 0.266), (0.7344, 0.2656), (0.7346, 0.2654),
+    (0.7347, 0.2653),
+];
+
+fn paint_card(painter: &egui::Painter, rect: Rect, p: Palette) {
+    painter.rect(
+        rect,
+        Rounding::same(18.0),
+        p.surface_container,
+        Stroke::new(1.0_f32, p.outline_variant),
+    );
 }
 
-fn draw_cie_diagram(ui: &mut egui::Ui, panel: &crate::edid::PanelInfo, p: Palette) {
-    let w = ui.available_width();
-    let h = 210.0;
-    let (rect, _) = ui.allocate_exact_size(Vec2::new(w, h), Sense::hover());
-    let painter = ui.painter();
+/// Paints single-line text truncated with "…" to `max_w`; shows the full text on hover
+/// when it had to be shortened. Returns the painted rect.
+#[allow(clippy::too_many_arguments)]
+fn paint_text(
+    ui: &egui::Ui,
+    id: impl std::hash::Hash,
+    painter: &egui::Painter,
+    pos: Pos2,
+    anchor: egui::Align2,
+    text: &str,
+    font: FontId,
+    color: Color32,
+    max_w: f32,
+) -> Rect {
+    let mut job = egui::text::LayoutJob::single_section(
+        text.to_owned(),
+        egui::TextFormat::simple(font, color),
+    );
+    job.wrap = egui::text::TextWrapping::truncate_at_width(max_w.max(8.0));
+    let galley = painter.layout_job(job);
+    let elided = galley.elided;
+    let rect = anchor.anchor_size(pos, galley.size());
+    painter.galley(rect.min, galley, color);
+    if elided {
+        ui.interact(rect, ui.id().with(id), Sense::hover())
+            .on_hover_text(text);
+    }
+    rect
+}
 
-    painter.rect_filled(rect, Rounding::same(12.0), p.surface_container_low);
-    painter.rect_stroke(
+fn paint_pill(painter: &egui::Painter, right_top: Pos2, text: &str, color: Color32) {
+    let galley = painter.layout_no_wrap(text.to_owned(), crate::ui::font_bold(10.0), color);
+    let size = galley.size() + Vec2::new(18.0, 8.0);
+    let rect = Rect::from_min_size(right_top - Vec2::new(size.x, 0.0), size);
+    painter.rect(
         rect,
+        Rounding::same(size.y * 0.5),
+        Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), 28),
+        Stroke::new(
+            1.0_f32,
+            Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), 120),
+        ),
+    );
+    painter.galley(rect.center() - galley.size() * 0.5, galley, color);
+}
+
+#[allow(clippy::too_many_arguments)]
+fn paint_row(
+    ui: &egui::Ui,
+    id: impl std::hash::Hash,
+    painter: &egui::Painter,
+    row: Rect,
+    label_w: f32,
+    label: &str,
+    value: &str,
+    dot: Option<Color32>,
+    separator: bool,
+    p: Palette,
+) {
+    if separator {
+        painter.hline(
+            row.x_range(),
+            row.top(),
+            Stroke::new(1.0_f32, color_lerp(p.surface_container, p.outline_variant, 0.6)),
+        );
+    }
+    let cy = row.center().y;
+    let mut lx = row.left();
+    if let Some(c) = dot {
+        painter.circle(
+            Pos2::new(lx + 5.0, cy),
+            4.5,
+            c,
+            Stroke::new(1.0_f32, color_lerp(c, p.on_surface_variant, 0.55)),
+        );
+        lx += 16.0;
+    }
+    paint_text(
+        ui,
+        (&id, "k"),
+        painter,
+        Pos2::new(lx, cy),
+        egui::Align2::LEFT_CENTER,
+        label,
+        font_medium(12.0),
+        p.on_surface_variant,
+        label_w - (lx - row.left()) - 8.0,
+    );
+    paint_text(
+        ui,
+        (&id, "v"),
+        painter,
+        Pos2::new(row.left() + label_w, cy),
+        egui::Align2::LEFT_CENTER,
+        value,
+        font_mono(11.8),
+        p.on_surface,
+        row.width() - label_w,
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_stat_tile(
+    ui: &egui::Ui,
+    rect: Rect,
+    id: impl std::hash::Hash + Copy,
+    label: &str,
+    value: &str,
+    sub: &str,
+    fraction: Option<f32>,
+    p: Palette,
+) {
+    let painter = ui.painter();
+    paint_card(painter, rect, p);
+    let inner = rect.shrink2(Vec2::new(16.0, 14.0));
+    paint_text(
+        ui,
+        (id, 0),
+        painter,
+        inner.left_top(),
+        egui::Align2::LEFT_TOP,
+        label,
+        font_medium(10.5),
+        p.on_surface_variant,
+        inner.width(),
+    );
+    paint_text(
+        ui,
+        (id, 1),
+        painter,
+        inner.left_top() + Vec2::new(0.0, 17.0),
+        egui::Align2::LEFT_TOP,
+        value,
+        crate::ui::font_bold(19.0),
+        p.on_surface,
+        inner.width(),
+    );
+    paint_text(
+        ui,
+        (id, 2),
+        painter,
+        inner.left_top() + Vec2::new(0.0, 43.0),
+        egui::Align2::LEFT_TOP,
+        sub,
+        FontId::proportional(11.3),
+        p.on_surface_variant,
+        inner.width(),
+    );
+    if let Some(f) = fraction {
+        let track = Rect::from_min_size(
+            Pos2::new(inner.left(), inner.bottom() - 4.0),
+            Vec2::new(inner.width(), 4.0),
+        );
+        painter.rect_filled(track, Rounding::same(2.0), p.surface_container_high);
+        let mut fill = track;
+        fill.set_width(track.width() * f.clamp(0.0, 1.0));
+        painter.rect_filled(fill, Rounding::same(2.0), p.primary);
+    }
+}
+
+fn paint_chart_legend(painter: &egui::Painter, right_top: Pos2, p: Palette) {
+    let font = FontId::proportional(11.3);
+    let items: [(&str, u8); 3] = [("This panel", 0), ("sRGB", 1), ("D65", 2)];
+    let mut x = right_top.x;
+    let cy = right_top.y + 8.0;
+    for (text, kind) in items.iter().rev() {
+        let galley = painter.layout_no_wrap(text.to_string(), font.clone(), p.on_surface_variant);
+        x -= galley.size().x;
+        painter.galley(Pos2::new(x, cy - galley.size().y * 0.5), galley, p.on_surface_variant);
+        x -= 6.0;
+        match kind {
+            0 => {
+                let r = Rect::from_min_size(Pos2::new(x - 14.0, cy - 5.0), Vec2::new(14.0, 10.0));
+                painter.rect(
+                    r,
+                    Rounding::same(3.0),
+                    Color32::from_rgba_unmultiplied(255, 255, 255, if p.is_dark { 28 } else { 0 }),
+                    Stroke::new(1.6_f32, p.on_surface),
+                );
+                x -= 14.0;
+            }
+            1 => {
+                for s in 0..3 {
+                    let x0 = x - 16.0 + s as f32 * 6.0;
+                    painter.line_segment(
+                        [Pos2::new(x0, cy), Pos2::new(x0 + 3.5, cy)],
+                        Stroke::new(1.6_f32, p.on_surface_variant),
+                    );
+                }
+                x -= 16.0;
+            }
+            _ => {
+                painter.circle_stroke(Pos2::new(x - 5.0, cy), 4.0, Stroke::new(1.4_f32, p.on_surface));
+                x -= 10.0;
+            }
+        }
+        x -= 14.0;
+    }
+}
+
+/// Approximate display colour of a chromaticity, normalised to full brightness.
+fn xy_display_color(x: f64, y: f64, alpha: f32) -> Color32 {
+    let y = y.max(1e-4);
+    let (cx, cz) = (x / y, (1.0 - x - y) / y);
+    let r = (3.2406 * cx - 1.5372 - 0.4986 * cz).max(0.0);
+    let g = (-0.9689 * cx + 1.8758 + 0.0415 * cz).max(0.0);
+    let b = (0.0557 * cx - 0.2040 + 1.0570 * cz).max(0.0);
+    let m = r.max(g).max(b).max(1e-6);
+    let enc = |v: f64| -> u8 {
+        let v = (v / m).clamp(0.0, 1.0);
+        let s = if v <= 0.003_130_8 { 12.92 * v } else { 1.055 * v.powf(1.0 / 2.4) - 0.055 };
+        (s * 255.0).round() as u8
+    };
+    Color32::from_rgba_unmultiplied(enc(r), enc(g), enc(b), (alpha.clamp(0.0, 1.0) * 255.0) as u8)
+}
+
+fn draw_cie_diagram(ui: &egui::Ui, area: Rect, panel: &crate::edid::PanelInfo, p: Palette) {
+    let painter = ui.painter_at(area);
+    painter.rect(
+        area,
         Rounding::same(12.0),
+        p.surface_container_low,
         Stroke::new(1.0_f32, p.outline_variant),
     );
 
-    let pad = 26.0;
-    let plot = Rect::from_min_max(
-        rect.left_top() + Vec2::new(pad + 6.0, 14.0),
-        rect.right_bottom() - Vec2::new(16.0, pad),
+    // Equal x/y scale so the horseshoe keeps its true shape.
+    let (x_max, y_max) = (0.8_f64, 0.9_f64);
+    let margin_l = 34.0;
+    let margin_b = 26.0;
+    let margin_t = 12.0;
+    let margin_r = 14.0;
+    let avail = Rect::from_min_max(
+        area.min + Vec2::new(margin_l, margin_t),
+        area.max - Vec2::new(margin_r, margin_b),
     );
-    let map = |x: f64, y: f64| -> Pos2 {
-        let nx = (x / 0.78).clamp(0.0, 1.0) as f32;
-        let ny = (y / 0.85).clamp(0.0, 1.0) as f32;
-        Pos2::new(plot.left() + nx * plot.width(), plot.bottom() - ny * plot.height())
+    let scale = (avail.width() / x_max as f32).min(avail.height() / y_max as f32);
+    let plot_size = Vec2::new(x_max as f32 * scale, y_max as f32 * scale);
+    let plot = Rect::from_center_size(avail.center(), plot_size);
+    let to = |x: f64, y: f64| -> Pos2 {
+        Pos2::new(plot.left() + x as f32 * scale, plot.bottom() - y as f32 * scale)
     };
 
-    for step in [0.2, 0.4, 0.6] {
-        let gx = map(step, 0.0).x;
-        let gy = map(0.0, step).y;
-        painter.line_segment(
-            [Pos2::new(gx, plot.top()), Pos2::new(gx, plot.bottom())],
-            Stroke::new(1.0_f32, p.outline_variant),
-        );
-        painter.line_segment(
-            [Pos2::new(plot.left(), gy), Pos2::new(plot.right(), gy)],
-            Stroke::new(1.0_f32, p.outline_variant),
-        );
+    // Grid every 0.1, labels every 0.2.
+    let grid = color_lerp(p.surface_container_low, p.outline_variant, 0.75);
+    for i in 0..=8 {
+        let v = i as f64 * 0.1;
+        let gx = to(v, 0.0).x;
+        painter.vline(gx, plot.y_range(), Stroke::new(1.0_f32, grid));
+        if i % 2 == 0 && i < 8 {
+            painter.text(
+                Pos2::new(gx, plot.bottom() + 6.0),
+                egui::Align2::CENTER_TOP,
+                format!("{v:.1}"),
+                FontId::proportional(10.0),
+                p.on_surface_variant,
+            );
+        }
+    }
+    for i in 0..=9 {
+        let v = i as f64 * 0.1;
+        let gy = to(0.0, v).y;
+        painter.hline(plot.x_range(), gy, Stroke::new(1.0_f32, grid));
+        if i % 2 == 0 {
+            painter.text(
+                Pos2::new(plot.left() - 7.0, gy),
+                egui::Align2::RIGHT_CENTER,
+                format!("{v:.1}"),
+                FontId::proportional(10.0),
+                p.on_surface_variant,
+            );
+        }
+    }
+    painter.text(
+        Pos2::new(plot.right(), plot.bottom() + 6.0),
+        egui::Align2::CENTER_TOP,
+        "x",
+        font_medium(10.5),
+        p.on_surface,
+    );
+    painter.text(
+        Pos2::new(plot.left() - 7.0, plot.top()),
+        egui::Align2::RIGHT_TOP,
+        "y",
+        font_medium(10.5),
+        p.on_surface,
+    );
+
+    // Spectral locus: closed boundary (with points along the purple line).
+    let mut boundary: Vec<(f64, f64)> = SPECTRAL_LOCUS.to_vec();
+    let (first, last) = (SPECTRAL_LOCUS[0], SPECTRAL_LOCUS[SPECTRAL_LOCUS.len() - 1]);
+    for k in 1..12 {
+        let t = k as f64 / 12.0;
+        boundary.push((last.0 + (first.0 - last.0) * t, last.1 + (first.1 - last.1) * t));
+    }
+    let (wx, wy) = (0.3127, 0.3290);
+    let dim = if p.is_dark { 0.2 } else { 0.3 };
+    let rings = [0.0, 0.25, 0.5, 0.75, 1.0];
+    let mut mesh = egui::Mesh::default();
+    let n = boundary.len();
+    for (bi, &(bx, by)) in boundary.iter().enumerate() {
+        for &t in rings.iter() {
+            let (x, y) = (wx + (bx - wx) * t, wy + (by - wy) * t);
+            mesh.colored_vertex(to(x, y), xy_display_color(x, y, dim));
+        }
+        let next = (bi + 1) % n;
+        for r in 0..rings.len() - 1 {
+            let a = (bi * rings.len() + r) as u32;
+            let b = (next * rings.len() + r) as u32;
+            mesh.add_triangle(a, a + 1, b);
+            mesh.add_triangle(a + 1, b + 1, b);
+        }
+    }
+    painter.add(egui::Shape::mesh(mesh));
+
+    // The panel's own gamut, lit at full strength.
+    let tri = [
+        (panel.red.x, panel.red.y),
+        (panel.green.x, panel.green.y),
+        (panel.blue.x, panel.blue.y),
+    ];
+    let steps = 16usize;
+    let mut tmesh = egui::Mesh::default();
+    let mut index = std::collections::HashMap::new();
+    let lit = if p.is_dark { 0.92 } else { 0.95 };
+    for i in 0..=steps {
+        for j in 0..=(steps - i) {
+            let (a, b) = (i as f64 / steps as f64, j as f64 / steps as f64);
+            let c = 1.0 - a - b;
+            let x = tri[0].0 * a + tri[1].0 * b + tri[2].0 * c;
+            let y = tri[0].1 * a + tri[1].1 * b + tri[2].1 * c;
+            index.insert((i, j), tmesh.vertices.len() as u32);
+            tmesh.colored_vertex(to(x, y), xy_display_color(x, y, lit));
+        }
+    }
+    for i in 0..steps {
+        for j in 0..(steps - i) {
+            let v0 = index[&(i, j)];
+            let v1 = index[&(i + 1, j)];
+            let v2 = index[&(i, j + 1)];
+            tmesh.add_triangle(v0, v1, v2);
+            if j + 1 <= steps - i - 1 {
+                let v3 = index[&(i + 1, j + 1)];
+                tmesh.add_triangle(v1, v3, v2);
+            }
+        }
+    }
+    painter.add(egui::Shape::mesh(tmesh));
+
+    // Locus outline.
+    let outline: Vec<Pos2> = SPECTRAL_LOCUS.iter().map(|&(x, y)| to(x, y)).collect();
+    painter.add(egui::Shape::closed_line(
+        outline,
+        Stroke::new(1.2_f32, color_lerp(p.surface_container_low, p.on_surface_variant, 0.7)),
+    ));
+
+    // Wavelength labels when there is room.
+    if plot.width() > 240.0 {
+        for (nm, idx) in [(460, 16), (480, 20), (500, 24), (520, 28), (540, 32), (560, 36), (580, 40), (600, 44), (620, 48)] {
+            let (x, y) = SPECTRAL_LOCUS[idx];
+            let dir = Vec2::new((x - wx) as f32, -(y - wy) as f32).normalized();
+            let at = to(x, y);
+            painter.line_segment(
+                [at, at + dir * 5.0],
+                Stroke::new(1.0_f32, p.on_surface_variant),
+            );
+            let anchor = if dir.x < -0.3 {
+                egui::Align2::RIGHT_CENTER
+            } else if dir.x > 0.3 {
+                egui::Align2::LEFT_CENTER
+            } else {
+                egui::Align2::CENTER_BOTTOM
+            };
+            painter.text(
+                at + dir * 8.0,
+                anchor,
+                nm.to_string(),
+                FontId::proportional(9.5),
+                p.on_surface_variant,
+            );
+        }
+    }
+
+    // sRGB reference (dashed) and panel gamut outline.
+    let (sr, sg, sb, sw) = srgb_primaries();
+    let srgb = [to(sr.x, sr.y), to(sg.x, sg.y), to(sb.x, sb.y), to(sr.x, sr.y)];
+    painter.extend(egui::Shape::dashed_line(
+        &srgb,
+        Stroke::new(1.5_f32, p.on_surface_variant),
+        6.0,
+        4.0,
+    ));
+    let pts = [to(tri[0].0, tri[0].1), to(tri[1].0, tri[1].1), to(tri[2].0, tri[2].1)];
+    painter.add(egui::Shape::closed_line(pts.to_vec(), Stroke::new(1.8_f32, p.on_surface)));
+
+    let centroid = Pos2::new(
+        (pts[0].x + pts[1].x + pts[2].x) / 3.0,
+        (pts[0].y + pts[1].y + pts[2].y) / 3.0,
+    );
+    for (pt, col, name) in [
+        (pts[0], PRIMARY_RED, "R"),
+        (pts[1], PRIMARY_GREEN, "G"),
+        (pts[2], PRIMARY_BLUE, "B"),
+    ] {
+        painter.circle(pt, 5.0, col, Stroke::new(1.6_f32, p.surface_container_low));
+        let dir = (pt - centroid).normalized();
         painter.text(
-            Pos2::new(gx, plot.bottom() + 4.0),
-            egui::Align2::CENTER_TOP,
-            format!("{step:.1}"),
-            FontId::proportional(9.5),
-            p.on_surface_variant,
-        );
-        painter.text(
-            Pos2::new(plot.left() - 5.0, gy),
-            egui::Align2::RIGHT_CENTER,
-            format!("{step:.1}"),
-            FontId::proportional(9.5),
-            p.on_surface_variant,
+            pt + dir * 13.0,
+            egui::Align2::CENTER_CENTER,
+            name,
+            crate::ui::font_bold(11.0),
+            p.on_surface,
         );
     }
 
-    let (sr, sg, sb, sw) = srgb_primaries();
-    let spts = vec![map(sr.x, sr.y), map(sg.x, sg.y), map(sb.x, sb.y)];
-    painter.add(egui::Shape::closed_line(
-        spts,
-        Stroke::new(1.5_f32, p.on_surface_variant),
-    ));
+    let d65 = to(sw.x, sw.y);
+    painter.circle_stroke(d65, 5.5, Stroke::new(1.5_f32, p.on_surface));
+    let pw = to(panel.white.x, panel.white.y);
+    painter.circle(pw, 2.8, p.on_surface, Stroke::new(1.0_f32, p.surface_container_low));
 
-    let ppts = vec![
-        map(panel.red.x, panel.red.y),
-        map(panel.green.x, panel.green.y),
-        map(panel.blue.x, panel.blue.y),
-    ];
-    let fill = Color32::from_rgba_unmultiplied(p.primary.r(), p.primary.g(), p.primary.b(), 44);
-    painter.add(egui::Shape::convex_polygon(
-        ppts.clone(),
-        fill,
-        Stroke::new(2.0_f32, p.primary),
-    ));
-
-    painter.circle_filled(ppts[0], 4.2, p.danger);
-    painter.circle_filled(ppts[1], 4.2, p.success);
-    painter.circle_filled(ppts[2], 4.2, p.primary);
-
-    let d65_pos = map(sw.x, sw.y);
-    let pw_pos = map(panel.white.x, panel.white.y);
-    painter.circle_stroke(d65_pos, 4.5, Stroke::new(1.3_f32, p.on_surface_variant));
-    painter.circle_filled(pw_pos, 3.0, p.on_surface);
-
-    painter.text(
-        Pos2::new(plot.right() - 2.0, plot.bottom() + 4.0),
-        egui::Align2::RIGHT_TOP,
-        "x",
-        font_mono(9.5),
-        p.on_surface_variant,
-    );
-    painter.text(
-        Pos2::new(plot.left() - 6.0, plot.top() + 2.0),
-        egui::Align2::RIGHT_TOP,
-        "y",
-        font_mono(9.5),
-        p.on_surface_variant,
-    );
-
-    painter.text(
-        plot.right_top() + Vec2::new(-8.0, 6.0),
-        egui::Align2::RIGHT_TOP,
-        format!(
-            "R({:.3},{:.3})\nG({:.3},{:.3})\nB({:.3},{:.3})\nW({:.3},{:.3})",
-            panel.red.x,
-            panel.red.y,
-            panel.green.x,
-            panel.green.y,
-            panel.blue.x,
-            panel.blue.y,
-            panel.white.x,
-            panel.white.y
-        ),
-        font_mono(10.0),
-        p.on_surface_variant,
-    );
+    // Hover readout.
+    let resp = ui.interact(plot, ui.id().with("cie_plot_hover"), Sense::hover());
+    if let Some(pos) = resp.hover_pos() {
+        let hx = ((pos.x - plot.left()) / scale) as f64;
+        let hy = ((plot.bottom() - pos.y) / scale) as f64;
+        let cross = Stroke::new(1.0_f32, color_lerp(p.surface_container_low, p.on_surface, 0.35));
+        painter.vline(pos.x, plot.y_range(), cross);
+        painter.hline(plot.x_range(), pos.y, cross);
+        let galley = painter.layout_no_wrap(
+            format!("x {hx:.3}   y {hy:.3}"),
+            font_mono(11.0),
+            p.on_surface,
+        );
+        let r = Rect::from_min_size(
+            Pos2::new(plot.right() - galley.size().x - 18.0, plot.top() + 4.0),
+            galley.size() + Vec2::new(14.0, 8.0),
+        );
+        painter.rect(r, Rounding::same(8.0), p.surface_container_high, Stroke::new(1.0_f32, p.outline_variant));
+        painter.galley(r.min + Vec2::new(7.0, 4.0), galley, p.on_surface);
+    }
 }
 
 fn load_baseline_vcgt(

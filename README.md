@@ -6,7 +6,7 @@ No system tray icon, no resident background process, and no startup app entry.
 
 ## Download & Install
 
-Grab **`setup.exe`** (4.29 MB, Windows 10/11 x64 installer) from [GitHub Releases](https://github.com/Mashrafi-Zaman/SplendidRS/releases/latest) and run it.
+Grab **`setup.exe`** (4.30 MB, Windows 10/11 x64 installer) from [GitHub Releases](https://github.com/Mashrafi-Zaman/SplendidRS/releases/latest) and run it.
 
 It adds Start Menu / optional Desktop shortcuts and registers the `SplendidRS` scheduled task for automatic colour restore after sign-in, sleep/wake, and session unlock. When prompted for administrator permission (UAC), click **Yes** to enable automatic restore. If you decline it, SplendidRS still installs and runs normally without the scheduled task.
 
