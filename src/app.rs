@@ -19,8 +19,8 @@ use crate::display::{
 use crate::edid::{srgb_primaries, SystemInfo};
 use crate::icc::{
     build_icc_profile, install_icc_profile, load_builtin_vcgt, parse_icc_description,
-    parse_icc_vcgt, save_icc_profile, BUILTIN_PROFILES, MY_TUNING_PROFILE_ID,
-    MY_TUNING_PROFILE_LABEL,
+    parse_icc_vcgt, save_icc_profile, BUILTIN_PROFILES, MY_TUNING_CONTRAST, MY_TUNING_GAMMA,
+    MY_TUNING_PROFILE_ID, MY_TUNING_PROFILE_LABEL,
 };
 use crate::preview::{
     build_app_icon_rgba, render_preview_source, source_image, transformed_image, PreviewSource,
@@ -838,38 +838,76 @@ impl SplendidApp {
 
         ui.add_space(gap);
 
-        // Status and actions.
-        let st_h = 72.0;
+        // Status: the settings actually applied (base profile plus the current mode).
+        let eff = self.active_params();
+        let profile_on = self.config.normal_calibrated && self.measured_vcgt.is_some();
+        let my_tuning = profile_on
+            && self.config.custom_icm_path.is_none()
+            && !BUILTIN_PROFILES
+                .iter()
+                .any(|pr| pr.id == self.config.builtin_profile_id);
+        let (base_gamma, base_contrast) = if my_tuning {
+            (MY_TUNING_GAMMA, MY_TUNING_CONTRAST)
+        } else {
+            (1.0, 0.0)
+        };
+        let profile_name = if !self.config.normal_calibrated {
+            "Off (1:1)".to_string()
+        } else if self.measured_vcgt.is_none() {
+            "None".to_string()
+        } else {
+            self.measured_label
+                .trim_end_matches(" (Default)")
+                .trim_end_matches(" (measured)")
+                .to_string()
+        };
+        let gamma = base_gamma * eff.gamma;
+        let contrast = base_contrast + eff.contrast;
+        let contrast_txt = if contrast.abs() < 0.005 {
+            "0.00".to_string()
+        } else {
+            format!("{contrast:+.2}")
+        };
+        let stats = [
+            ("PROFILE", profile_name),
+            ("TEMPERATURE", format!("{:.0} K", eff.cct_kelvin)),
+            ("GAMMA", format!("{gamma:.2}")),
+            ("CONTRAST", contrast_txt),
+            ("SATURATION", format!("{:.0}%", eff.saturation * 100.0)),
+        ];
+        let btn_w = 112.0;
+        let btn_gap = 10.0;
+        let inline_w = total_w - pad * 2.0 - (btn_w * 2.0 + btn_gap) - 20.0;
+        let two_rows = (inline_w / stats.len() as f32) < 100.0;
+        let st_h = if two_rows { 128.0 } else { 72.0 };
         let (st, _) = ui.allocate_exact_size(Vec2::new(total_w, st_h), Sense::hover());
         paint_card(&painter, st, p);
         let si = st.shrink2(Vec2::new(pad, 14.0));
-        let eff = self.active_params();
-        let btn_w = 112.0;
-        let btn_gap = 10.0;
-        let stats_w = (si.width() - btn_w * 2.0 - btn_gap - 20.0).max(120.0);
-        let stats = [
-            ("TEMPERATURE", format!("{:.0} K", eff.cct_kelvin)),
-            ("GAMMA", format!("{:.2}", eff.gamma)),
-            ("SATURATION", format!("{:.0}%", eff.saturation * 100.0)),
-        ];
-        let col_w = stats_w / stats.len() as f32;
+        let stats_rect = if two_rows {
+            Rect::from_min_size(si.min, Vec2::new(si.width(), 44.0))
+        } else {
+            Rect::from_min_size(si.min, Vec2::new(inline_w, si.height()))
+        };
+        let col_w = stats_rect.width() / stats.len() as f32;
         for (i, (k, v)) in stats.iter().enumerate() {
-            let x = si.left() + i as f32 * col_w;
+            let x = stats_rect.left() + i as f32 * col_w;
             if i > 0 {
                 painter.vline(
                     x - 10.0,
-                    egui::Rangef::new(si.top() + 4.0, si.bottom() - 4.0),
+                    egui::Rangef::new(stats_rect.top() + 4.0, stats_rect.bottom() - 4.0),
                     Stroke::new(1.0_f32, p.outline_variant),
                 );
             }
-            paint_text(ui, ("stat_k", i), &painter, Pos2::new(x, si.top() + 2.0), egui::Align2::LEFT_TOP,
+            let value_font = if i == 0 { font_medium(15.0) } else { font_mono(15.0) };
+            paint_text(ui, ("stat_k", i), &painter, Pos2::new(x, stats_rect.top() + 2.0), egui::Align2::LEFT_TOP,
                 k, font_medium(10.5), p.on_surface_variant, col_w - 16.0);
-            paint_text(ui, ("stat_v", i), &painter, Pos2::new(x, si.bottom() - 2.0), egui::Align2::LEFT_BOTTOM,
-                v, font_mono(15.0), p.on_surface, col_w - 16.0);
+            paint_text(ui, ("stat_v", i), &painter, Pos2::new(x, stats_rect.bottom() - 2.0), egui::Align2::LEFT_BOTTOM,
+                v, value_font, p.on_surface, col_w - 16.0);
         }
         let bsize = Vec2::new(btn_w, 38.0);
+        let btn_cy = if two_rows { si.bottom() - 19.0 } else { si.center().y };
         let reset_r = Rect::from_min_size(
-            Pos2::new(si.right() - btn_w, si.center().y - 19.0),
+            Pos2::new(si.right() - btn_w, btn_cy - 19.0),
             bsize,
         );
         let reapply_r = reset_r.translate(Vec2::new(-(btn_w + btn_gap), 0.0));

@@ -36,11 +36,15 @@ pub const MY_TUNING_PROFILE_ID: &str = "my_tuning";
 pub const MY_TUNING_PROFILE_LABEL: &str = "My Tuning (Default)";
 pub const MY_TUNING_PROFILE_SUMMARY: &str = "Gamma 1.15, contrast -0.10, no measured profile";
 
+/// Values baked into the "My Tuning" base profile.
+pub const MY_TUNING_GAMMA: f32 = 1.15;
+pub const MY_TUNING_CONTRAST: f32 = -0.10;
+
 fn my_tuning_ramp() -> GammaRamp {
     let params = ColorParams {
         cct_kelvin: 6500.0,
-        gamma: 1.15,
-        contrast: -0.10,
+        gamma: MY_TUNING_GAMMA,
+        contrast: MY_TUNING_CONTRAST,
         brightness: 0.0,
         rgb_gain: [1.0, 1.0, 1.0],
         saturation: 1.0,
