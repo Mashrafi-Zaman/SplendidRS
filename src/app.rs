@@ -22,7 +22,9 @@ use crate::icc::{
     parse_icc_vcgt, save_icc_profile, BUILTIN_PROFILES, MY_TUNING_PROFILE_ID,
     MY_TUNING_PROFILE_LABEL,
 };
-use crate::preview::{build_app_icon_rgba, render_preview_image};
+use crate::preview::{
+    build_app_icon_rgba, render_preview_source, source_image, transformed_image, PreviewSource,
+};
 use crate::ui::icons::{
     draw_balance_icon, draw_chevron, draw_eye_icon, draw_monitor_icon, draw_moon_icon,
     draw_palette_icon, draw_panel_icon, draw_settings_icon, draw_sparkle_icon, draw_sun_icon,
@@ -63,14 +65,17 @@ pub struct SplendidApp {
     status: ApplyStatus,
     transition: Option<Transition>,
     logo_tex: TextureHandle,
-    preview_tex: Option<TextureHandle>,
+    preview_src: Option<PreviewSource>,
+    preview_before: Option<TextureHandle>,
+    preview_after: Option<TextureHandle>,
+    preview_pending: [usize; 2],
+    preview_pending_since: Instant,
     preview_dirty: bool,
     preview_split: f32,
     simulate_preview: bool,
     preview_inverse_last: bool,
     preview_mag_last: bool,
     show_fine_manual: bool,
-    show_gamevisual: bool,
     active_tool: ActiveTool,
     toasts: ToastManager,
     task_status: ScheduledTaskStatus,
@@ -157,14 +162,17 @@ impl SplendidApp {
             status,
             transition: None,
             logo_tex,
-            preview_tex: None,
+            preview_src: None,
+            preview_before: None,
+            preview_after: None,
+            preview_pending: [0, 0],
+            preview_pending_since: Instant::now(),
             preview_dirty: true,
-            preview_split: 0.0,
+            preview_split: 0.5,
             simulate_preview: false,
             preview_inverse_last: false,
             preview_mag_last: false,
             show_fine_manual: false,
-            show_gamevisual: false,
             active_tool: ActiveTool::DisplayModes,
             toasts: ToastManager::default(),
             task_status,
@@ -342,7 +350,7 @@ impl SplendidApp {
     }
 
     fn preview_uses_inverse(&self) -> bool {
-        if self.transition.is_some() && self.preview_tex.is_some() {
+        if self.transition.is_some() && self.preview_after.is_some() {
             return self.preview_inverse_last;
         }
         if self.bypassed || !self.status.gamma_ok {
@@ -353,18 +361,38 @@ impl SplendidApp {
             .unwrap_or(false)
     }
 
-    fn ensure_preview_texture(&mut self, ctx: &egui::Context, inverse_mode: bool) {
-        // Hold previous preview image while a transition runs; re-render once it settles.
-        if self.transition.is_some() && self.preview_tex.is_some() {
+    fn ensure_preview_texture(&mut self, ctx: &egui::Context, inverse_mode: bool, px: [usize; 2]) {
+        // Hold the previous images while a transition runs; re-render once it settles.
+        if self.transition.is_some() && self.preview_after.is_some() {
             return;
         }
+
+        // Re-render the test image at the real pixel size, after resizing has settled.
+        let size_ok = self.preview_src.as_ref().map(|s| s.size()) == Some(px);
+        if !size_ok {
+            if self.preview_pending != px {
+                self.preview_pending = px;
+                self.preview_pending_since = Instant::now();
+            }
+            let settle = Duration::from_millis(150);
+            if self.preview_src.is_none() || self.preview_pending_since.elapsed() >= settle {
+                self.preview_src = Some(render_preview_source(px[0], px[1]));
+                self.preview_dirty = true;
+            } else {
+                ctx.request_repaint_after(settle);
+            }
+        }
+
         let mag_active = self.backend.mag_active();
         if inverse_mode != self.preview_inverse_last || mag_active != self.preview_mag_last {
             self.preview_dirty = true;
         }
-        if !self.preview_dirty && self.preview_tex.is_some() {
+        if !self.preview_dirty && self.preview_after.is_some() {
             return;
         }
+        let Some(src) = self.preview_src.as_ref() else {
+            return;
+        };
         let params = self.active_params();
         let ramp = compose_ramp(self.active_vcgt(), &build_gamma_ramp(&params));
         let matrix = choose_preview_matrix(
@@ -374,17 +402,15 @@ impl SplendidApp {
             self.config.use_color_matrix,
             &params,
         );
-        let img = render_preview_image(
-            560,
-            168,
-            &ramp,
-            &matrix,
-            self.preview_split,
-            self.simulate_preview,
-            inverse_mode,
-        );
-        self.preview_tex =
-            Some(ctx.load_texture("splendid_preview", img, TextureOptions::LINEAR));
+        let (before, after) = if inverse_mode {
+            (transformed_image(src, &ramp, &matrix, true), source_image(src))
+        } else {
+            (source_image(src), transformed_image(src, &ramp, &matrix, false))
+        };
+        self.preview_before =
+            Some(ctx.load_texture("splendid_preview_before", before, TextureOptions::LINEAR));
+        self.preview_after =
+            Some(ctx.load_texture("splendid_preview_after", after, TextureOptions::LINEAR));
         self.preview_inverse_last = inverse_mode;
         self.preview_mag_last = mag_active;
         self.preview_dirty = false;
@@ -547,95 +573,137 @@ impl SplendidApp {
 
     fn draw_preview_card(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, p: Palette) {
         let inverse_mode = self.preview_uses_inverse();
-        self.ensure_preview_texture(ctx, inverse_mode);
-        m3_card_frame(10.0).show(ui, |ui| {
-            let avail_w = ui.available_width();
-            let img_h = (avail_w * (168.0 / 560.0)).round().clamp(124.0, 176.0);
-            if let Some(tex) = &self.preview_tex {
-                let sense = if self.simulate_preview {
-                    Sense::click_and_drag()
-                } else {
-                    Sense::hover()
-                };
-                let (rect, resp) = ui.allocate_exact_size(Vec2::new(avail_w, img_h), sense);
-                if self.simulate_preview {
-                    if resp.hovered() || resp.dragged() {
-                        ctx.set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
-                    }
-                    if resp.dragged() || resp.clicked() {
-                        if let Some(pos) = resp.interact_pointer_pos() {
-                            let new_sp = ((pos.x - rect.left()) / rect.width()).clamp(0.0, 1.0);
-                            if (new_sp - self.preview_split).abs() > 0.002 {
-                                self.preview_split = new_sp;
-                                self.preview_dirty = true;
-                            }
-                        }
-                    }
+        let full_w = ui.available_width();
+        let pad = 14.0;
+        let img_w = full_w - pad * 2.0;
+        let img_h = (img_w / 3.0).clamp(170.0, 330.0).round();
+        let compare = self.simulate_preview;
+        let footer_h = 34.0;
+        let card_h = pad + img_h + 12.0 + footer_h + pad;
+        let (card, _) = ui.allocate_exact_size(Vec2::new(full_w, card_h), Sense::hover());
+        paint_card(ui.painter(), card, p);
+        let img = Rect::from_min_size(card.min + Vec2::splat(pad), Vec2::new(img_w, img_h));
+
+        let ppp = ctx.pixels_per_point();
+        let px = [
+            ((img_w * ppp).round() as usize).clamp(64, 2400),
+            ((img_h * ppp).round() as usize).clamp(32, 900),
+        ];
+        self.ensure_preview_texture(ctx, inverse_mode, px);
+
+        let sense = if compare { Sense::click_and_drag() } else { Sense::hover() };
+        let resp = click_area(ui, img, sense);
+        if compare {
+            if resp.hovered() || resp.dragged() {
+                ctx.set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
+            }
+            if resp.dragged() || resp.clicked() {
+                if let Some(pos) = resp.interact_pointer_pos() {
+                    self.preview_split = ((pos.x - img.left()) / img.width()).clamp(0.02, 0.98);
                 }
-                let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
-                ui.painter().image(tex.id(), rect, uv, Color32::WHITE);
-                ui.painter().rect_stroke(
-                    rect,
-                    Rounding::same(10.0),
-                    Stroke::new(1.0_f32, p.outline_variant),
+            }
+        }
+
+        let r = 12.0;
+        let painter = ui.painter().clone();
+        let (before, after) = (self.preview_before.as_ref(), self.preview_after.as_ref());
+        if let (Some(before), Some(after)) = (before, after) {
+            if compare {
+                let s = self.preview_split;
+                let sx = img.left() + img.width() * s;
+                let left = Rect::from_min_max(img.min, Pos2::new(sx, img.bottom()));
+                let right = Rect::from_min_max(Pos2::new(sx, img.top()), img.max);
+                egui::Image::new((before.id(), img.size()))
+                    .uv(Rect::from_min_max(Pos2::ZERO, Pos2::new(s, 1.0)))
+                    .rounding(Rounding { nw: r, sw: r, ne: 0.0, se: 0.0 })
+                    .paint_at(ui, left);
+                egui::Image::new((after.id(), img.size()))
+                    .uv(Rect::from_min_max(Pos2::new(s, 0.0), Pos2::new(1.0, 1.0)))
+                    .rounding(Rounding { nw: 0.0, sw: 0.0, ne: r, se: r })
+                    .paint_at(ui, right);
+
+                // Divider with a round grip.
+                painter.vline(sx, img.y_range(), Stroke::new(2.0_f32, Color32::WHITE));
+                let grip = Pos2::new(sx, img.center().y);
+                painter.circle(
+                    grip,
+                    15.0,
+                    Color32::from_rgba_unmultiplied(16, 18, 24, 215),
+                    Stroke::new(2.0_f32, Color32::WHITE),
                 );
-                if self.simulate_preview && self.preview_split > 0.05 && self.preview_split < 0.95 {
-                    let badge_bg = Color32::from_rgba_unmultiplied(16, 18, 24, 175);
-                    let right_lbl = if inverse_mode { "AFTER" } else { "SIM. AFTER" };
-                    let r_w = if inverse_mode { 52.0 } else { 70.0 };
-                    let l_rect = Rect::from_min_size(rect.left_top() + Vec2::new(8.0, 8.0), Vec2::new(56.0, 18.0));
-                    let r_rect = Rect::from_min_size(rect.right_top() + Vec2::new(-(r_w + 8.0), 8.0), Vec2::new(r_w, 18.0));
-                    ui.painter().rect_filled(l_rect, Rounding::same(9.0), badge_bg);
-                    ui.painter().rect_filled(r_rect, Rounding::same(9.0), badge_bg);
-                    ui.painter().text(l_rect.center(), egui::Align2::CENTER_CENTER, "BEFORE", font_medium(9.5), Color32::WHITE);
-                    ui.painter().text(r_rect.center(), egui::Align2::CENTER_CENTER, right_lbl, font_medium(9.5), Color32::WHITE);
+                for dir in [-1.0f32, 1.0] {
+                    let tip = grip + Vec2::new(dir * 9.0, 0.0);
+                    let back = grip + Vec2::new(dir * 3.5, 0.0);
+                    painter.add(egui::Shape::convex_polygon(
+                        vec![tip, back + Vec2::new(0.0, -4.5), back + Vec2::new(0.0, 4.5)],
+                        Color32::WHITE,
+                        Stroke::NONE,
+                    ));
                 }
+                let after_label = if inverse_mode { "AFTER" } else { "SIMULATED" };
+                image_label(&painter, img.left_top() + Vec2::new(10.0, 10.0), egui::Align2::LEFT_TOP, "BEFORE");
+                image_label(&painter, img.right_top() + Vec2::new(-10.0, 10.0), egui::Align2::RIGHT_TOP, after_label);
+            } else {
+                // What is on screen: the raw source when the correction is live,
+                // the raw source too when bypassed (nothing to simulate).
+                let live = if inverse_mode { after } else { before };
+                egui::Image::new((live.id(), img.size()))
+                    .rounding(Rounding::same(r))
+                    .paint_at(ui, img);
             }
+        } else {
+            painter.rect_filled(img, Rounding::same(r), p.surface_container_low);
+        }
+        painter.rect_stroke(img, Rounding::same(r), Stroke::new(1.0_f32, p.outline_variant));
 
-            ui.add_space(6.0);
-            ui.horizontal(|ui| {
-                ui.label(body_text(
-                    "Live hardware color output active on your display",
-                    11.5,
-                    p.on_surface_variant,
-                ));
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    let mut sim = self.simulate_preview;
-                    if m3_switch(ui, &mut sim) {
-                        self.simulate_preview = sim;
-                        self.preview_split = if sim { 0.5 } else { 0.0 };
-                        self.preview_dirty = true;
-                    }
-                    ui.label(medium_text("A/B Preview", 11.5, p.on_surface_variant));
-                });
-            });
-
-            if self.simulate_preview {
-                ui.add_space(2.0);
-                let mut sp = self.preview_split;
-                let sl_w = ui.available_width();
-                if m3_chunky_slider(ui, &mut sp, 0.0, 1.0, 0.01, sl_w, p.primary) {
-                    self.preview_split = sp;
-                    self.preview_dirty = true;
-                }
-                let note = if inverse_mode {
-                    "Before inverts the active curve/matrix. Very bright colours in Before are approximate, as they cannot exceed the corrected maximum."
-                } else {
-                    "Simulated preview (window is on another display or correction is inactive)."
-                };
-                ui.add(egui::Label::new(body_text(note, 10.6, p.on_surface_variant)).wrap());
+        // Footer: status on the left, Live / Compare switch on the right.
+        let footer = Rect::from_min_size(
+            Pos2::new(img.left(), img.bottom() + 12.0),
+            Vec2::new(img_w, footer_h),
+        );
+        let seg_w = 196.0;
+        let seg = Rect::from_min_size(
+            Pos2::new(footer.right() - seg_w, footer.top()),
+            Vec2::new(seg_w, footer_h),
+        );
+        let (dot, status) = if self.bypassed {
+            (p.warning, "Correction is off. The preview shows your screen uncorrected.".to_string())
+        } else if inverse_mode && compare {
+            (p.success, "Drag the divider to compare. Bright colours in Before are approximate.".to_string())
+        } else if inverse_mode {
+            (p.success, format!("Live on {}: this is your corrected output.", self.device_name()))
+        } else {
+            (p.primary, "Simulated: the window is on another display or correction failed.".to_string())
+        };
+        painter.circle_filled(Pos2::new(footer.left() + 5.0, footer.center().y), 4.0, dot);
+        paint_text(
+            ui,
+            "preview_status",
+            &painter,
+            Pos2::new(footer.left() + 16.0, footer.center().y),
+            egui::Align2::LEFT_CENTER,
+            &status,
+            FontId::proportional(12.0),
+            p.on_surface_variant,
+            footer.width() - seg_w - 30.0,
+        );
+        if let Some(choice) = segmented_two(ui, "preview_mode", seg, ["Live", "Compare"], compare as usize, p) {
+            let want = choice == 1;
+            if want != compare {
+                self.simulate_preview = want;
+                self.preview_split = 0.5;
             }
-        });
+        }
     }
 
     fn draw_display_modes_view(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, p: Palette) {
+        let gap = 12.0;
         self.draw_preview_card(ui, ctx, p);
-        ui.add_space(12.0);
+        ui.add_space(gap + 4.0);
 
-        ui.label(medium_text("SPLENDID MODE", 11.0, p.on_surface_variant));
-        ui.add_space(4.0);
+        section_label(ui, "SPLENDID MODE", p);
+        ui.add_space(6.0);
 
-        let gap = 10.0;
         let total_w = ui.available_width();
         let tile_w = (total_w - gap * 3.0) / 4.0;
         let normal_sub = if self.config.custom_icm_path.is_none()
@@ -649,9 +717,9 @@ impl SplendidApp {
         };
         let modes = [
             (SplendidMode::Normal, "Normal", normal_sub, 0),
-            (SplendidMode::EyeCare, "Eye Care", "Low Blue Light", 1),
-            (SplendidMode::Vivid, "Vivid", "Rich Saturation", 2),
-            (SplendidMode::Manual, "Manual", "Custom Tuning", 3),
+            (SplendidMode::EyeCare, "Eye Care", "Low blue light", 1),
+            (SplendidMode::Vivid, "Vivid", "Rich saturation", 2),
+            (SplendidMode::Manual, "Manual", "Custom tuning", 3),
         ];
 
         ui.horizontal(|ui| {
@@ -659,7 +727,7 @@ impl SplendidApp {
             for (mode, title, sub, icon_idx) in modes {
                 let selected = self.config.mode == mode;
                 let (rect, resp) =
-                    ui.allocate_exact_size(Vec2::new(tile_w, 72.0), Sense::click());
+                    ui.allocate_exact_size(Vec2::new(tile_w, 84.0), Sense::click());
                 hand_on_hover(&resp);
 
                 let sel_t = ctx.animate_bool_with_time(resp.id.with("mode_sel"), selected, 0.14);
@@ -675,19 +743,17 @@ impl SplendidApp {
                 let border = color_lerp(p.outline_variant, p.primary, sel_t);
                 let fg_title = color_lerp(p.on_surface, p.on_primary_container, sel_t);
                 let fg_sub = color_lerp(p.on_surface_variant, p.primary, sel_t * 0.9);
-                let rounding = Rounding::same(14.0 + 4.0 * sel_t);
 
                 ui.painter().rect(
                     rect,
-                    rounding,
+                    Rounding::same(18.0),
                     fill,
                     Stroke::new(1.0_f32 + 0.6_f32 * sel_t, border),
                 );
 
-                // Vector icon chip
                 let icon_rect = Rect::from_center_size(
-                    Pos2::new(rect.center().x, rect.top() + 22.0),
-                    Vec2::splat(20.0),
+                    Pos2::new(rect.center().x, rect.top() + 25.0),
+                    Vec2::splat(22.0),
                 );
                 let mut icon_ui = ui.new_child(
                     egui::UiBuilder::new()
@@ -696,24 +762,24 @@ impl SplendidApp {
                 );
                 let icon_col = color_lerp(p.on_surface_variant, p.primary, sel_t);
                 match icon_idx {
-                    0 => draw_balance_icon(&mut icon_ui, 18.0, icon_col),
-                    1 => draw_eye_icon(&mut icon_ui, 19.0, icon_col),
-                    2 => draw_sparkle_icon(&mut icon_ui, 18.0, icon_col),
-                    _ => draw_settings_icon(&mut icon_ui, 18.0, icon_col),
+                    0 => draw_balance_icon(&mut icon_ui, 19.0, icon_col),
+                    1 => draw_eye_icon(&mut icon_ui, 20.0, icon_col),
+                    2 => draw_sparkle_icon(&mut icon_ui, 19.0, icon_col),
+                    _ => draw_settings_icon(&mut icon_ui, 19.0, icon_col),
                 }
 
                 ui.painter().text(
-                    Pos2::new(rect.center().x, rect.top() + 44.0),
+                    Pos2::new(rect.center().x, rect.top() + 50.0),
                     egui::Align2::CENTER_CENTER,
                     title,
-                    font_medium(13.0),
+                    font_medium(13.5),
                     fg_title,
                 );
                 ui.painter().text(
-                    Pos2::new(rect.center().x, rect.top() + 59.0),
+                    Pos2::new(rect.center().x, rect.top() + 67.0),
                     egui::Align2::CENTER_CENTER,
                     sub,
-                    FontId::proportional(10.5),
+                    FontId::proportional(11.0),
                     fg_sub,
                 );
 
@@ -724,98 +790,112 @@ impl SplendidApp {
             }
         });
 
-        ui.add_space(12.0);
+        ui.add_space(gap);
 
-        // Contextual Mode Controls Card
-        m3_card_frame(16.0).show(ui, |ui| {
-            self.draw_mode_controls(ui, p);
-        });
-
-        ui.add_space(10.0);
-
-        // Collapsible GameVisual Presets (GL553VD ColorUGameDLL.dll extra suite)
-        ui.horizontal(|ui| {
-            let chevr = draw_chevron(ui, 16.0, self.show_gamevisual, p.on_surface_variant);
-            let txt_resp = ui.add(
-                egui::Label::new(medium_text(
-                    "GameVisual Presets (GL553VD Extra)",
-                    12.2,
-                    p.on_surface,
-                ))
-                .sense(Sense::click()),
-            );
-            hand_on_hover(&chevr);
-            hand_on_hover(&txt_resp);
-            if chevr.clicked() || txt_resp.clicked() {
-                self.show_gamevisual = !self.show_gamevisual;
-            }
-            if self.config.mode.is_gamevisual() {
-                ui.add_space(6.0);
-                m3_badge(ui, self.config.mode.label(), p.primary);
-            }
-        });
-
-        if self.show_gamevisual {
-            ui.add_space(6.0);
-            ui.horizontal_wrapped(|ui| {
-                ui.spacing_mut().item_spacing = Vec2::new(8.0, 8.0);
-                for gm in SplendidMode::gamevisual_modes() {
-                    let sel = self.config.mode == gm;
-                    if m3_segmented_pill(ui, sel, gm.label(), 78.0) {
-                        self.config.mode = gm;
-                        self.trigger_apply(true);
-                    }
-                }
+        // Controls for the selected mode.
+        egui::Frame::none()
+            .fill(p.surface_container)
+            .stroke(Stroke::new(1.0_f32, p.outline_variant))
+            .rounding(Rounding::same(18.0))
+            .inner_margin(egui::Margin::same(18.0))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                self.draw_mode_controls(ui, p);
             });
+
+        ui.add_space(gap);
+
+        // GameVisual presets: always visible, equal-width choices.
+        let pad = 18.0;
+        let pill_h = 36.0;
+        let gv_h = pad * 2.0 + 40.0 + pill_h;
+        let (gv, _) = ui.allocate_exact_size(Vec2::new(total_w, gv_h), Sense::hover());
+        let painter = ui.painter().clone();
+        paint_card(&painter, gv, p);
+        let gi = gv.shrink(pad);
+        paint_text(ui, "gv_title", &painter, gi.left_top(), egui::Align2::LEFT_TOP,
+            "GameVisual presets", font_medium(14.5), p.on_surface, gi.width() * 0.6);
+        paint_text(ui, "gv_sub", &painter, gi.left_top() + Vec2::new(0.0, 20.0), egui::Align2::LEFT_TOP,
+            "Extra looks from the GL553VD's GameVisual suite, built on your Normal profile.",
+            FontId::proportional(11.6), p.on_surface_variant, gi.width());
+        if self.config.mode.is_gamevisual() {
+            paint_pill(&painter, gi.right_top(), "ACTIVE", p.primary);
+        }
+        let presets = SplendidMode::gamevisual_modes();
+        let n = presets.len() as f32;
+        let pgap = 10.0;
+        let pw = (gi.width() - pgap * (n - 1.0)) / n;
+        for (i, gm) in presets.iter().enumerate() {
+            let r = Rect::from_min_size(
+                Pos2::new(gi.left() + i as f32 * (pw + pgap), gi.bottom() - pill_h),
+                Vec2::new(pw, pill_h),
+            );
+            if choice_pill(ui, ("gv", i), r, gm.label(), self.config.mode == *gm, p) {
+                self.config.mode = *gm;
+                self.trigger_apply(true);
+            }
         }
 
-        ui.add_space(12.0);
+        ui.add_space(gap);
 
-        // Bottom live readout & pill actions
-        ui.horizontal(|ui| {
-            let eff = self.active_params();
-            ui.label(mono_text(
-                &format!(
-                    "{:.0}K  ·  Gamma {:.2}  ·  Sat {:.0}%",
-                    eff.cct_kelvin,
-                    eff.gamma,
-                    eff.saturation * 100.0
-                ),
-                11.2,
-                p.on_surface_variant,
-            ));
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if ui
-                    .add(m3_outlined_button("Reset", Vec2::new(78.0, 32.0), true))
-                    .clicked()
-                {
-                    self.config.manual = ColorParams::default();
-                    self.config.mode = SplendidMode::Normal;
-                    self.config.builtin_profile_id = MY_TUNING_PROFILE_ID.to_string();
-                    self.config.custom_icm_path = None;
-                    self.config.custom_icm_hwid = None;
-                    self.config.normal_calibrated = true;
-                    self.config.use_color_matrix = true;
-                    self.config.eye_care_level = 2;
-                    self.config.vivid_intensity = 0.65;
-                    let panel = self.current_panel.clone();
-                    let (v, l, s) = load_baseline_vcgt(&self.config, &panel);
-                    self.measured_vcgt = v;
-                    self.measured_label = l;
-                    self.measured_summary = s;
-                    self.trigger_apply(true);
-                    self.toasts.push_result("Reset to My Tuning", false);
-                }
-                if ui
-                    .add(m3_secondary_button("Re-apply", Vec2::new(92.0, 32.0), true))
-                    .clicked()
-                {
-                    self.trigger_apply(false);
-                    self.toasts
-                        .push_result(self.status.gamma_msg.clone(), !self.status.gamma_ok);
-                }
-            });
-        });
+        // Status and actions.
+        let st_h = 72.0;
+        let (st, _) = ui.allocate_exact_size(Vec2::new(total_w, st_h), Sense::hover());
+        paint_card(&painter, st, p);
+        let si = st.shrink2(Vec2::new(pad, 14.0));
+        let eff = self.active_params();
+        let btn_w = 112.0;
+        let btn_gap = 10.0;
+        let stats_w = (si.width() - btn_w * 2.0 - btn_gap - 20.0).max(120.0);
+        let stats = [
+            ("TEMPERATURE", format!("{:.0} K", eff.cct_kelvin)),
+            ("GAMMA", format!("{:.2}", eff.gamma)),
+            ("SATURATION", format!("{:.0}%", eff.saturation * 100.0)),
+        ];
+        let col_w = stats_w / stats.len() as f32;
+        for (i, (k, v)) in stats.iter().enumerate() {
+            let x = si.left() + i as f32 * col_w;
+            if i > 0 {
+                painter.vline(
+                    x - 10.0,
+                    egui::Rangef::new(si.top() + 4.0, si.bottom() - 4.0),
+                    Stroke::new(1.0_f32, p.outline_variant),
+                );
+            }
+            paint_text(ui, ("stat_k", i), &painter, Pos2::new(x, si.top() + 2.0), egui::Align2::LEFT_TOP,
+                k, font_medium(10.5), p.on_surface_variant, col_w - 16.0);
+            paint_text(ui, ("stat_v", i), &painter, Pos2::new(x, si.bottom() - 2.0), egui::Align2::LEFT_BOTTOM,
+                v, font_mono(15.0), p.on_surface, col_w - 16.0);
+        }
+        let bsize = Vec2::new(btn_w, 38.0);
+        let reset_r = Rect::from_min_size(
+            Pos2::new(si.right() - btn_w, si.center().y - 19.0),
+            bsize,
+        );
+        let reapply_r = reset_r.translate(Vec2::new(-(btn_w + btn_gap), 0.0));
+        if put_at(ui, reapply_r, m3_secondary_button("Re-apply", bsize, true)).clicked() {
+            self.trigger_apply(false);
+            self.toasts
+                .push_result(self.status.gamma_msg.clone(), !self.status.gamma_ok);
+        }
+        if put_at(ui, reset_r, m3_outlined_button("Reset", bsize, true)).clicked() {
+            self.config.manual = ColorParams::default();
+            self.config.mode = SplendidMode::Normal;
+            self.config.builtin_profile_id = MY_TUNING_PROFILE_ID.to_string();
+            self.config.custom_icm_path = None;
+            self.config.custom_icm_hwid = None;
+            self.config.normal_calibrated = true;
+            self.config.use_color_matrix = true;
+            self.config.eye_care_level = 2;
+            self.config.vivid_intensity = 0.65;
+            let panel = self.current_panel.clone();
+            let (v, l, s) = load_baseline_vcgt(&self.config, &panel);
+            self.measured_vcgt = v;
+            self.measured_label = l;
+            self.measured_summary = s;
+            self.trigger_apply(true);
+            self.toasts.push_result("Reset to My Tuning", false);
+        }
     }
 
     fn draw_mode_controls(&mut self, ui: &mut egui::Ui, p: Palette) {
@@ -1404,18 +1484,14 @@ impl SplendidApp {
             )
         };
         let size = Vec2::new(bw, btn_h);
-        let export_clicked = ui
-            .put(btn_rect(0), m3_filled_button("Export ICM Profile", size, true))
+        let export_clicked = put_at(ui, btn_rect(0), m3_filled_button("Export ICM Profile", size, true))
             .clicked();
-        let install_clicked = ui
-            .put(btn_rect(1), m3_secondary_button("Install in Windows", size, true))
+        let install_clicked = put_at(ui, btn_rect(1), m3_secondary_button("Install in Windows", size, true))
             .clicked();
-        let import_clicked = ui
-            .put(btn_rect(2), m3_outlined_button("Import Custom .ICM", size, true))
+        let import_clicked = put_at(ui, btn_rect(2), m3_outlined_button("Import Custom .ICM", size, true))
             .clicked();
         let builtin_clicked = has_custom
-            && ui
-                .put(btn_rect(3), m3_outlined_button("Use Built-in Profile", size, true))
+            && put_at(ui, btn_rect(3), m3_outlined_button("Use Built-in Profile", size, true))
                 .clicked();
 
         if export_clicked {
@@ -2290,6 +2366,101 @@ fn draw_cie_diagram(ui: &egui::Ui, area: Rect, panel: &crate::edid::PanelInfo, p
         painter.rect(r, Rounding::same(8.0), p.surface_container_high, Stroke::new(1.0_f32, p.outline_variant));
         painter.galley(r.min + Vec2::new(7.0, 4.0), galley, p.on_surface);
     }
+}
+
+/// Clickable area placed at an exact rect, allocated like a regular widget.
+/// Places a widget at an exact rect without moving the parent's layout cursor.
+fn put_at(ui: &mut egui::Ui, rect: Rect, widget: impl egui::Widget) -> egui::Response {
+    ui.new_child(egui::UiBuilder::new().max_rect(rect)).put(rect, widget)
+}
+
+fn click_area(ui: &mut egui::Ui, rect: Rect, sense: Sense) -> egui::Response {
+    // A child Ui keeps the parent's layout cursor where it is.
+    let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect));
+    child.allocate_exact_size(rect.size(), sense).1
+}
+
+fn section_label(ui: &mut egui::Ui, text: &str, p: Palette) {
+    ui.label(egui::RichText::new(text).font(font_medium(11.0)).color(p.on_surface_variant));
+}
+
+/// Small dark caption pill drawn over the preview image.
+fn image_label(painter: &egui::Painter, anchor_pos: Pos2, anchor: egui::Align2, text: &str) {
+    let galley = painter.layout_no_wrap(text.to_owned(), font_medium(10.0), Color32::WHITE);
+    let size = galley.size() + Vec2::new(16.0, 8.0);
+    let rect = anchor.anchor_size(anchor_pos, size);
+    painter.rect_filled(rect, Rounding::same(size.y * 0.5), Color32::from_rgba_unmultiplied(12, 14, 20, 190));
+    painter.galley(rect.center() - galley.size() * 0.5, galley, Color32::WHITE);
+}
+
+/// Equal-width option pill. Returns true when clicked.
+fn choice_pill(
+    ui: &mut egui::Ui,
+    id: impl std::hash::Hash,
+    rect: Rect,
+    text: &str,
+    selected: bool,
+    p: Palette,
+) -> bool {
+    let resp = click_area(ui, rect, Sense::click());
+    hand_on_hover(&resp);
+    let key = ui.id().with(id);
+    let t = ui.ctx().animate_bool_with_time(key.with("sel"), selected, 0.14);
+    let h = ui.ctx().animate_bool_with_time(key.with("hov"), resp.hovered(), 0.10);
+    let fill = color_lerp(
+        color_lerp(p.surface_container_high, p.surface_container_highest, h * 0.6),
+        p.primary_container,
+        t,
+    );
+    let stroke = color_lerp(Color32::TRANSPARENT, p.primary, t);
+    let fg = color_lerp(p.on_surface, p.on_primary_container, t);
+    let painter = ui.painter().clone();
+    painter.rect(rect, Rounding::same(rect.height() * 0.5), fill, Stroke::new(1.2_f32, stroke));
+    painter.text(rect.center(), egui::Align2::CENTER_CENTER, text, font_medium(12.5), fg);
+    resp.clicked()
+}
+
+/// Two-option segmented control. Returns the clicked option.
+fn segmented_two(
+    ui: &mut egui::Ui,
+    id: &str,
+    rect: Rect,
+    labels: [&str; 2],
+    selected: usize,
+    p: Palette,
+) -> Option<usize> {
+    let painter = ui.painter().clone();
+    painter.rect(
+        rect,
+        Rounding::same(rect.height() * 0.5),
+        p.surface_container_high,
+        Stroke::new(1.0_f32, p.outline_variant),
+    );
+    let t = ui
+        .ctx()
+        .animate_value_with_time(ui.id().with(id).with("knob"), selected as f32, 0.16);
+    let half = rect.width() / 2.0;
+    let knob = Rect::from_min_size(
+        Pos2::new(rect.left() + 3.0 + t * half, rect.top() + 3.0),
+        Vec2::new(half - 6.0, rect.height() - 6.0),
+    );
+    painter.rect_filled(knob, Rounding::same(knob.height() * 0.5), p.primary);
+    let mut clicked = None;
+    for (i, label) in labels.iter().enumerate() {
+        let r = Rect::from_min_size(
+            Pos2::new(rect.left() + i as f32 * half, rect.top()),
+            Vec2::new(half, rect.height()),
+        );
+        let resp = click_area(ui, r, Sense::click());
+        hand_on_hover(&resp);
+        let on = (t - i as f32).abs() < 0.5;
+        let fg = if on { p.on_primary } else { p.on_surface_variant };
+        painter.text(r.center(), egui::Align2::CENTER_CENTER, *label, font_medium(12.5), fg);
+        if resp.clicked() {
+            clicked = Some(i);
+        }
+    }
+    clicked
 }
 
 fn load_baseline_vcgt(

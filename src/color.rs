@@ -455,7 +455,7 @@ pub fn preview_transform(rgb: [f32; 3], ramp: &GammaRamp, matrix: &ColorMatrix) 
 
 /// Invert a single channel value through a monotonic 256-entry gamma ramp using
 /// linear interpolation, safely handling flat runs (including at 0 and 255).
-fn invert_ramp_channel(channel: &[u16; 256], y: f32) -> f32 {
+pub fn invert_ramp_channel(channel: &[u16; 256], y: f32) -> f32 {
     let target = y.clamp(0.0, 1.0) * 65535.0;
     let first = channel[0] as f32;
     let last = channel[255] as f32;
@@ -493,7 +493,7 @@ fn invert_ramp_channel(channel: &[u16; 256], y: f32) -> f32 {
 }
 
 /// Invert a row-vector `out = in * M` MAGCOLOREFFECT matrix (3x3 RGB submatrix).
-fn invert_matrix_3x3(m: &ColorMatrix) -> Option<[f32; 9]> {
+pub fn invert_matrix_3x3(m: &ColorMatrix) -> Option<[f32; 9]> {
     let a = [
         m[0], m[1], m[2], //
         m[5], m[6], m[7], //
@@ -521,6 +521,7 @@ fn invert_matrix_3x3(m: &ColorMatrix) -> Option<[f32; 9]> {
     ])
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
 /// Inverse of `preview_transform` for accurate A/B preview when the display is already
 /// applying `ramp` and (optionally) `matrix`: inverse ramp first, then inverse matrix, clamped 0..1.
 /// Pass `&IDENTITY_MATRIX` when the Magnification matrix is not actually active.
