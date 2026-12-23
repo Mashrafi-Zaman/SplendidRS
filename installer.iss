@@ -1,7 +1,7 @@
 [Setup]
 AppId={{D92E7A51-4B18-4C33-8F92-6A1E9C04B712}
 AppName=SplendidRS
-AppVersion=2.0.7
+AppVersion=2.0.8
 AppPublisher=SplendidRS
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible

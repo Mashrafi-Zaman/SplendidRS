@@ -1,3 +1,5 @@
+use std::sync::OnceLock;
+
 use eframe::egui::ColorImage;
 
 use crate::color::{
@@ -30,8 +32,8 @@ const NEAR_BLACK: [u8; 6] = [0, 4, 8, 12, 16, 20];
 const NEAR_WHITE: [u8; 6] = [235, 239, 243, 247, 251, 255];
 const PANEL_BG: [f32; 3] = [0.105, 0.11, 0.125];
 
-/// Renders the test image at `width` x `height` device pixels: a landscape photo-style
-/// scene, a ColorChecker with shadow/highlight steps, and grey ramps along the bottom.
+/// Renders the test image at `width` x `height` device pixels: a landscape photo,
+/// a ColorChecker with shadow/highlight steps, and grey ramps along the bottom.
 pub fn render_preview_source(width: usize, height: usize) -> PreviewSource {
     let width = width.max(64);
     let height = height.max(32);
@@ -40,6 +42,7 @@ pub fn render_preview_source(width: usize, height: usize) -> PreviewSource {
     let ramp_h = ((height as f32) * 0.16).round().max(14.0) as usize;
     let top_h = height - ramp_h;
     let scene_w = ((width as f32) * 0.64).round() as usize;
+    let scene = scaled_photo(scene_w, top_h);
     let chart_x0 = scene_w;
     let chart_w = width - scene_w;
 
@@ -56,7 +59,7 @@ pub fn render_preview_source(width: usize, height: usize) -> PreviewSource {
             let rgb: [f32; 3] = if y >= top_h {
                 ramp_color(x, y - top_h, width, ramp_h)
             } else if x < scene_w {
-                scene_color(x as f32 + 0.5, y as f32 + 0.5, scene_w as f32, top_h as f32)
+                scene[y * scene_w + x]
             } else {
                 // ColorChecker panel
                 let lx = x as f32 + 0.5 - chart_x0 as f32 - pad;
@@ -181,152 +184,79 @@ fn ramp_color(x: usize, y: usize, width: usize, h: usize) -> [f32; 3] {
     [g, g, g]
 }
 
-fn smooth(e0: f32, e1: f32, x: f32) -> f32 {
-    let t = ((x - e0) / (e1 - e0)).clamp(0.0, 1.0);
-    t * t * (3.0 - 2.0 * t)
+/// Landscape photo by Peter Thomas (Unsplash licence): sky, snow, water and grass are
+/// colours everyone knows, so a wrong tint or contrast is easy to see.
+const PHOTO: &[u8] = include_bytes!("../assets/preview.jpg");
+/// Where a wide crop sits vertically, 0 = top. Keeps the mountains and the lake.
+const PHOTO_FOCUS: f32 = 0.38;
+
+fn photo() -> &'static image::RgbImage {
+    static CELL: OnceLock<image::RgbImage> = OnceLock::new();
+    CELL.get_or_init(|| {
+        image::load_from_memory_with_format(PHOTO, image::ImageFormat::Jpeg)
+            .map(|i| i.into_rgb8())
+            .unwrap_or_else(|_| image::RgbImage::from_pixel(1, 1, image::Rgb([128; 3])))
+    })
 }
 
-fn mix(a: [f32; 3], b: [f32; 3], t: f32) -> [f32; 3] {
-    let t = t.clamp(0.0, 1.0);
-    [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t]
+/// For each of `out` pixels: the first source pixel and the weights of it and the next ones.
+/// Covers `len` source pixels from `from`; averages when shrinking, blends when enlarging.
+fn weights(out: usize, from: f32, len: f32, src: usize) -> Vec<(usize, Vec<f32>)> {
+    let scale = len / out as f32;
+    let reach = scale.max(1.0);
+    (0..out)
+        .map(|i| {
+            let c = from + (i as f32 + 0.5) * scale;
+            let first = ((c - reach).floor().max(0.0) as usize).min(src - 1);
+            let last = ((c + reach).ceil() as usize).clamp(first + 1, src);
+            let mut w: Vec<f32> =
+                (first..last).map(|x| (1.0 - (x as f32 + 0.5 - c).abs() / reach).max(0.0)).collect();
+            let sum: f32 = w.iter().sum();
+            if sum > 0.0 {
+                w.iter_mut().for_each(|v| *v /= sum);
+            } else {
+                w[0] = 1.0;
+            }
+            (first, w)
+        })
+        .collect()
 }
 
-fn hash(x: f32, y: f32) -> f32 {
-    let mut n = (x as i32).wrapping_mul(374_761_393) ^ (y as i32).wrapping_mul(668_265_263);
-    n = (n ^ (n >> 13)).wrapping_mul(1_274_126_177);
-    ((n ^ (n >> 16)) & 0xffff) as f32 / 65_535.0
-}
+/// The photo cropped to fill `w` x `h`, values 0 to 1.
+fn scaled_photo(w: usize, h: usize) -> Vec<[f32; 3]> {
+    let img = photo();
+    let (iw, ih) = (img.width() as usize, img.height() as usize);
+    let scale = (iw as f32 / w as f32).min(ih as f32 / h as f32);
+    let (cw, ch) = (w as f32 * scale, h as f32 * scale);
+    let cols = weights(w, (iw as f32 - cw) * 0.5, cw, iw);
+    let rows = weights(h, (ih as f32 - ch) * PHOTO_FOCUS, ch, ih);
+    let data = img.as_raw();
 
-fn value_noise(x: f32, y: f32) -> f32 {
-    let (ix, iy) = (x.floor(), y.floor());
-    let (fx, fy) = (x - ix, y - iy);
-    let (ux, uy) = (fx * fx * (3.0 - 2.0 * fx), fy * fy * (3.0 - 2.0 * fy));
-    let a = hash(ix, iy);
-    let b = hash(ix + 1.0, iy);
-    let c = hash(ix, iy + 1.0);
-    let d = hash(ix + 1.0, iy + 1.0);
-    a + (b - a) * ux + (c - a) * uy + (a - b - c + d) * ux * uy
-}
-
-fn fbm(x: f32, y: f32) -> f32 {
-    let mut v = 0.0;
-    let mut amp = 0.5;
-    let (mut px, mut py) = (x, y);
-    for _ in 0..4 {
-        v += amp * value_noise(px, py);
-        px *= 2.03;
-        py *= 2.03;
-        amp *= 0.5;
-    }
-    v
-}
-
-const HORIZON: f32 = 0.64;
-
-fn sky(u: f32, v: f32, w: f32, h: f32) -> [f32; 3] {
-    let t = (v / HORIZON).clamp(0.0, 1.0);
-    let top = [0.08, 0.18, 0.42];
-    let mid = [0.36, 0.56, 0.82];
-    let low = [0.98, 0.76, 0.52];
-    let mut c = if t < 0.45 { mix(top, mid, t / 0.45) } else { mix(mid, low, (t - 0.45) / 0.55) };
-
-    // Sun: round in pixel space, soft glow plus anti-aliased disc.
-    let (sx, sy) = (0.68 * w, 0.30 * h);
-    let d = ((u * w - sx).powi(2) + (v * h - sy).powi(2)).sqrt() / h;
-    let glow = (-d * 6.0).exp() * 0.55 + (-d * 22.0).exp() * 0.35;
-    c = [c[0] + glow, c[1] + glow * 0.72, c[2] + glow * 0.40];
-    let r = 0.045;
-    let disc = 1.0 - smooth(r - 0.6 / h, r + 0.6 / h, d);
-    c = mix(c, [1.0, 0.96, 0.86], disc);
-
-    // Soft clouds, thinning toward the horizon.
-    let n = fbm(u * 6.0 * (w / h) * 0.35, v * 9.0);
-    let band = smooth(0.48, 0.70, n) * (1.0 - smooth(0.30, 0.55, t)) * 0.55;
-    let lit = mix([0.95, 0.88, 0.86], [1.0, 0.86, 0.72], t);
-    mix(c, lit, band)
-}
-
-/// Landscape scene, anti-aliased by giving every edge a one-pixel soft transition.
-fn scene_color(px: f32, py: f32, w: f32, h: f32) -> [f32; 3] {
-    let u = px / w;
-    let v = py / h;
-    let aa = 1.0 / h;
-
-    if v >= HORIZON {
-        // Water reflects the sky and hills, darker and rippled.
-        let depth = (v - HORIZON) / (1.0 - HORIZON);
-        let ripple = ((v * h * 0.9 + (u * 40.0).sin() * 2.0).sin()) * 0.004 * (1.0 + depth * 4.0);
-        let mv = (2.0 * HORIZON - v + ripple).max(0.0);
-        let mut c = land_or_sky(u, mv, w, h, aa);
-        c = mix(c, [0.03, 0.10, 0.16], 0.35 + depth * 0.45);
-        // Sun glitter on the water.
-        let sx = 0.68;
-        let streak = (-(u - sx).powi(2) * (900.0 / (0.3 + depth * 6.0))).exp();
-        let sparkle = smooth(0.55, 0.9, value_noise(u * w * 0.12, v * h * 0.6));
-        let glint = streak * sparkle * (1.0 - depth * 0.6) * 0.9;
-        c = [c[0] + glint, c[1] + glint * 0.8, c[2] + glint * 0.5];
-
-        // Grassy near bank with conifers, bottom left.
-        let bank = HORIZON + 0.03 + (u / 0.5).powf(2.2) * 0.42 + (u * 23.0).sin() * 0.004;
-        let on_bank = smooth(bank - aa, bank + aa, v);
-        if on_bank > 0.0 {
-            let g = ((v - bank) * 6.0).clamp(0.0, 1.0);
-            let tex = fbm(u * 60.0, v * 90.0) * 0.12;
-            let grass = mix([0.30, 0.56, 0.22], [0.10, 0.28, 0.12], g);
-            let grass = [grass[0] - tex * 0.5, grass[1] - tex, grass[2] - tex * 0.4];
-            c = mix(c, grass, on_bank);
-        }
-        return c;
-    }
-    land_or_sky(u, v, w, h, aa)
-}
-
-fn land_or_sky(u: f32, v: f32, w: f32, h: f32, aa: f32) -> [f32; 3] {
-    let mut c = sky(u, v, w, h);
-
-    // Far range: hazy, close to the sky colour.
-    let far = 0.47 + (u * 5.1 + 0.3).sin() * 0.05 + (u * 13.7 + 1.1).sin() * 0.022
-        + (u * 31.0).sin() * 0.008 + (fbm(u * 18.0, 0.5) - 0.5) * 0.02;
-    let a1 = smooth(far - aa, far + aa, v);
-    if a1 > 0.0 {
-        let haze = ((v - far) / (HORIZON - far)).clamp(0.0, 1.0);
-        let rock = mix([0.42, 0.44, 0.62], [0.58, 0.55, 0.68], haze);
-        c = mix(c, rock, a1);
-    }
-
-    // Snow caps on the highest peaks.
-    let snow = smooth(0.455, 0.44, far) * a1 * (1.0 - smooth(far, far + 0.03, v));
-    c = mix(c, [0.92, 0.93, 0.98], snow * 0.8);
-
-    // Near range: forested, darker.
-    let near = 0.545 + (u * 3.7 + 2.0).sin() * 0.04 + (u * 11.3).sin() * 0.018
-        + (u * 41.0).sin() * 0.006 + (fbm(u * 40.0, 2.0) - 0.5) * 0.03;
-    let a2 = smooth(near - aa, near + aa, v);
-    if a2 > 0.0 {
-        let shade = ((v - near) * 9.0).clamp(0.0, 1.0);
-        let tex = fbm(u * 70.0, v * 40.0) * 0.08;
-        let forest = mix([0.16, 0.36, 0.28], [0.06, 0.19, 0.15], shade);
-        c = mix(c, [forest[0] - tex, forest[1] - tex, forest[2] - tex * 0.6], a2);
-    }
-
-    // Shoreline strip just above the water.
-    let shore = HORIZON - 0.012;
-    let a3 = smooth(shore - aa, shore + aa, v);
-    c = mix(c, [0.20, 0.26, 0.18], a3);
-
-    // Conifers on the left shore.
-    let aspect = w / h;
-    for (i, cx) in [0.05f32, 0.09, 0.14, 0.20, 0.27].iter().enumerate() {
-        let tree_h = 0.10 + (i as f32 * 1.7).sin().abs() * 0.05;
-        let top = HORIZON - tree_h;
-        if v > top - aa && v < HORIZON {
-            let half = ((v - top) / tree_h).max(0.0) * 0.032;
-            let dx = (u - cx).abs() * aspect;
-            let a = (1.0 - smooth(half - aa, half + aa, dx)) * smooth(top - aa, top + aa, v);
-            c = mix(c, [0.05, 0.16, 0.10], a);
+    // Across first, then down.
+    let mut wide = vec![[0f32; 3]; w * ih];
+    for y in 0..ih {
+        for (x, (first, ws)) in cols.iter().enumerate() {
+            let out = &mut wide[y * w + x];
+            for (k, wt) in ws.iter().enumerate() {
+                let i = (y * iw + first + k) * 3;
+                for ch in 0..3 {
+                    out[ch] += data[i + ch] as f32 * wt / 255.0;
+                }
+            }
         }
     }
-    c
+    let mut res = vec![[0f32; 3]; w * h];
+    for (y, (first, ws)) in rows.iter().enumerate() {
+        for (k, wt) in ws.iter().enumerate() {
+            let line = &wide[(first + k) * w..(first + k + 1) * w];
+            for (out, v) in res[y * w..(y + 1) * w].iter_mut().zip(line) {
+                for ch in 0..3 {
+                    out[ch] += v[ch] * wt;
+                }
+            }
+        }
+    }
+    res
 }
 
 /// Generates a crisp 32x32 RGBA Splendid color-wheel icon for the window & system tray
@@ -388,5 +318,27 @@ fn hsv_to_rgb(h: f32, s: f32, v: f32) -> (f32, f32, f32) {
         3 => (p, q, v),
         4 => (t, p, v),
         _ => (v, p, q),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn photo_fills_every_size() {
+        assert!(photo().width() > 1000, "the embedded photo must decode");
+        for (w, h) in [(64, 32), (530, 232), (1400, 300), (300, 900), (2200, 1000)] {
+            let p = scaled_photo(w, h);
+            assert_eq!(p.len(), w * h);
+            assert!(p.iter().flatten().all(|v| (-0.001..=1.001).contains(v)));
+            // Blue sky on top, green grass at the bottom.
+            let mean = |r: &[[f32; 3]]| {
+                let n = r.len() as f32;
+                [0, 1, 2].map(|c| r.iter().map(|p| p[c]).sum::<f32>() / n)
+            };
+            let (top, low) = (mean(&p[..w * h / 8]), mean(&p[w * h * 7 / 8..]));
+            assert!(top[2] > top[0] && low[1] > low[2], "{w}x{h}");
+        }
     }
 }

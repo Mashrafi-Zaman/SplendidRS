@@ -6,7 +6,7 @@ No system tray icon, no resident background process, and no startup app entry.
 
 ## Download & Install
 
-Grab **`setup.exe`** (4.30 MB, Windows 10/11 x64 installer) from [GitHub Releases](https://github.com/Mashrafi-Zaman/SplendidRS/releases/latest) and run it.
+Grab **`setup.exe`** (about 5 MB, Windows 10/11 x64 installer) from [GitHub Releases](https://github.com/Mashrafi-Zaman/SplendidRS/releases/latest) and run it.
 
 It adds Start Menu / optional Desktop shortcuts and registers the `SplendidRS` scheduled task for automatic colour restore after sign-in, sleep/wake, and session unlock. When prompted for administrator permission (UAC), click **Yes** to enable automatic restore. If you decline it, SplendidRS still installs and runs normally without the scheduled task.
 
@@ -33,6 +33,7 @@ Older config files (`config_version = 0`) migrate once to **My Tuning (Default)*
 - Draggable split-screen comparison right inside the **Display Modes** view.
 - When correction is active on the display hosting the window, **After** shows the raw source (corrected by hardware) and **Before** inverts the active gamma ramp and active colour matrix.
 - Holds the previous preview image and label during mode transitions to prevent flickering.
+- The test image combines a landscape photo (sky, snow, water, grass) with a ColorChecker, shadow/highlight steps and grey ramps.
 - Falls back to a simulated preview when bypassed, when applying fails, or when the window is on another display.
 
 ### Multi-Display EDID & Hot-Plug Support
@@ -91,8 +92,12 @@ Prerequisites: Rust (`x86_64-pc-windows-gnu` toolchain) and Inno Setup 6 (option
 ```powershell
 $env:RUSTC = "$env:USERPROFILE\.rustup\toolchains\stable-x86_64-pc-windows-gnu\bin\rustc.exe"
 $env:RUSTFLAGS = '-C link-self-contained=yes'
-& "$env:USERPROFILE\.rustup\toolchains\stable-x86_64-pc-windows-gnu\bin\cargo.exe" test --offline
-& "$env:USERPROFILE\.rustup\toolchains\stable-x86_64-pc-windows-gnu\bin\cargo.exe" build --release --offline
+& "$env:USERPROFILE\.rustup\toolchains\stable-x86_64-pc-windows-gnu\bin\cargo.exe" test
+& "$env:USERPROFILE\.rustup\toolchains\stable-x86_64-pc-windows-gnu\bin\cargo.exe" build --release
 Copy-Item 'target\release\SplendidRS.exe' 'dist\SplendidRS.exe' -Force
 & "$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe" 'installer.iss'
 ```
+
+## Credits
+
+Preview photo (`assets/preview.jpg`): [A Large Body of Water Surrounded By Mountains](https://unsplash.com/photos/Dxod5pdRtsk) by Peter Thomas, cropped, under the [Unsplash licence](https://unsplash.com/license).
